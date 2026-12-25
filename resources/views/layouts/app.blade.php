@@ -22,7 +22,7 @@
     <label class="backdrop" for="nav-open"></label>
     <aside>
         <div class="brand">
-            <a href="{{ url('/dashboard') }}"><img src="{{ asset('SalesDock.svg') }}" alt="SalesDock"></a>
+            <a href="{{ url('/dashboard') }}"><img src="{{ asset('salesdock-logo.png') }}" alt="SalesDock"></a>
             <label class="collapse" title="Collapse">
                 <input id="nav-collapse" type="checkbox">
                 ‹
@@ -164,7 +164,7 @@
             }, { passive: true });
         });
     </script>
-    @if (auth()->user()?->mustCompleteProfile())
+    @if (auth()->user()?->mustCompleteProfile() && ! request()->routeIs('billing.pay'))
         @include('partials.profile-prompt')
     @endif
 

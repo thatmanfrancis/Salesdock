@@ -79,11 +79,12 @@ class FezDeliveryConfigTest extends TestCase
         Http::assertSent(fn ($request): bool => $request->url() === 'https://fez.test/v1/order/cost'
             && $request->hasHeader('secret-key', 'org-secret')
             && $request['state'] === 'Lagos'
-            && (float) $request['weight'] === 2.5);
+            && $request['weight'] === 3);
     }
 
     public function test_webhook_signature_accepts_hmac_candidate(): void
     {
+        $this->travelTo(now()->setTimestamp(1720000000));
         $account = new DeliveryAccount(['secretKey' => 'org-secret']);
         $signature = hash_hmac('sha256', 'FEZ123Delivered1720000000', 'org-secret');
 

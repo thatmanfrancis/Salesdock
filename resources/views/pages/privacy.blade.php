@@ -23,7 +23,7 @@
 
 @section('content')
     <article class="legal">
-        <p class="updated">Last updated: 2 November 2026</p>
+        <p class="updated">Last updated: 25 December 2026</p>
 
         <nav class="toc">
             <strong>On this page</strong>
@@ -42,7 +42,7 @@
             <li><strong>Account details:</strong> business name, owner name, email address, phone number, business address, and optional business registration details such as TIN and RC number.</li>
             <li><strong>Staff details:</strong> names, emails and roles of the staff you add, and the times they sign in and out.</li>
             <li><strong>Shop records:</strong> products, stock levels, sales, refunds, expenses, suppliers, purchase orders and customer records that you enter.</li>
-            <li><strong>Billing details:</strong> your plan, invoices and payment status. Card details are entered on the payment provider's hosted page; we do not store full card numbers, card PINs or CVV codes. If you opt in to automatic renewal, we store an encrypted provider authorisation token, its associated email, limited card identifiers such as brand and last four digits, and the approved amount and interval. We also keep the authorisation text and version, approving user reference, timestamp, IP address and browser information, plus withdrawal and payment records. Merchant collection bank details entered in Settings are stored to arrange payouts and do not authorise subscription debits.</li>
+            <li><strong>Billing details:</strong> your plan, invoices and payment status. {{ \App\Models\PlatformSetting::payment()['card_form_enabled'] ? 'Card details are entered on a SalesDock card form or the payment provider\'s hosted page, and passed encrypted to the provider' : 'Card details are entered on the payment provider\'s hosted page' }}; we do not store full card numbers, card PINs or CVV codes. If you opt in to automatic renewal, we store an encrypted provider authorisation token, its associated email, limited card identifiers such as brand and last four digits, and the approved amount and interval. We also keep the authorisation text and version, approving user reference, timestamp, IP address and browser information, plus withdrawal and payment records. Merchant collection bank details entered in Settings are stored to arrange payouts and do not authorise subscription debits.</li>
             <li><strong>Technical data:</strong> IP address, browser and device type, and activity logs we use to keep accounts secure and to fix problems.</li>
             <li><strong>Support messages:</strong> anything you send us through support tickets, email, phone or chat.</li>
         </ul>
@@ -67,6 +67,8 @@
             <li><strong>Email:</strong> Zoho ZeptoMail, to deliver account, billing and supplier emails.</li>
             <li><strong>Live chat:</strong> tawk.to, if you use the chat window on our website.</li>
             <li><strong>Security and bot protection:</strong> Cloudflare, which serves our website and runs the Turnstile check on sign-in, sign-up, password reset and checkout forms. It processes your IP address and basic browser signals to tell people from automated attacks.</li>
+            <li><strong>Usage analytics:</strong> Google Analytics, on our website, sign-in and sign-up pages, shop dashboards and the online stores our merchants run. Google receives the addresses and titles of the pages visited, browser and device details, approximate location and cookie identifiers.</li>
+            <li><strong>Advertising measurement:</strong> Meta (Facebook and Instagram), through the Meta Pixel on our public website pages and the page shown once after sign-up. Meta receives the pages you visit there, the fact that a sign-up was completed, your IP address, browser details and cookie identifiers. We do not use the pixel to send your shop records or the details you enter when signing up.</li>
             <li><strong>Hosting:</strong> our cloud hosting and database providers.</li>
         </ul>
         <p>We may also disclose data where the law requires it, or to protect the rights and safety of SalesDock, our customers or the public.</p>
@@ -87,7 +89,9 @@
         <p>You can ask to access, correct, export or delete your personal data, object to or restrict how we use it, or withdraw consent you have given. Shop owners can update most details directly in Settings. For anything else, email <a href="mailto:{{ $contact['email'] }}">{{ $contact['email'] }}</a> and we will respond within 30 days. You may also complain to the Nigeria Data Protection Commission.</p>
 
         <h2 id="cookies">9. Cookies</h2>
-        <p>We use essential cookies to keep you signed in, protect forms from misuse and remember your settings. The live chat widget may set its own cookies when it loads. We do not use advertising cookies.</p>
+        <p>We use essential cookies to keep you signed in, protect forms from misuse and remember your settings. The live chat widget may set its own cookies when it loads.</p>
+        <p>We use Google Analytics to understand how SalesDock is used. It sets cookies that tell one visitor from another and count visits. You can block or delete these cookies in your browser settings, or install Google's <a href="https://tools.google.com/dlpage/gaoptout" target="_blank" rel="noopener">Analytics opt-out add-on</a>.</p>
+        <p>We also use the Meta Pixel, which can set advertising cookies. It helps us see whether our Facebook and Instagram ads lead to visits and sign-ups, and Meta may use this information to show you relevant ads. The pixel does not run in shop dashboards or in the online stores our merchants run. You can block or delete these cookies in your browser settings, and manage how Meta uses this activity in your Facebook or Instagram ad settings.</p>
 
         <h2 id="changes">10. Changes and contact</h2>
         <p>We may update this policy as SalesDock changes. If the changes are significant we will tell shop owners by email or in the dashboard before they take effect.</p>

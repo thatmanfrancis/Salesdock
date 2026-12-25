@@ -125,7 +125,7 @@ class AuthMail
 
     /**
      * Inline the same SalesDock mark used in the app header.
-     * Email clients need a raster, so we send a PNG rendered from public/SalesDock.svg.
+     * Email clients need a raster, so we send a smaller copy of public/salesdock-logo.png.
      *
      * @return array{content: string, mime_type: string, cid: string}
      */

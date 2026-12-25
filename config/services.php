@@ -59,6 +59,18 @@ return [
         'otp_template' => env('META_WHATSAPP_OTP_TEMPLATE'),
     ],
 
+    /*
+    | Zoho CPaaS WhatsApp. Prefer Admin → Settings → WhatsApp; env is bootstrap only.
+    */
+    'zoho_cpaas' => [
+        'enabled' => (bool) env('ZOHO_CPAAS_WHATSAPP_ENABLED', false),
+        'api_base' => env('ZOHO_CPAAS_URL', 'https://cpaas.zoho.com'),
+        'api_key' => env('ZOHO_CPAAS_API_KEY'),
+        'from_number' => env('ZOHO_CPAAS_FROM_NUMBER'),
+        'restock_template' => env('ZOHO_CPAAS_RESTOCK_TEMPLATE', 'low_stock_alert'),
+        'purchase_order_template' => env('ZOHO_CPAAS_PURCHASE_ORDER_TEMPLATE', 'purchase_order'),
+    ],
+
     'zoho_whatsapp' => [
         'enabled' => (bool) env('ZOHO_WHATSAPP_ENABLED', false),
         'accounts_url' => env('ZOHO_ACCOUNTS_URL', 'https://accounts.zoho.com'),
@@ -89,6 +101,8 @@ return [
         'secret_key' => env('FLUTTERWAVE_SECRET_KEY'),
         // Value you choose in Flutterwave > Settings > Webhooks; sent back in the verif-hash header.
         'secret_hash' => env('FLUTTERWAVE_SECRET_HASH'),
+        // Flutterwave > Settings > API. Only needed for SalesDock's own card form.
+        'encryption_key' => env('FLUTTERWAVE_ENCRYPTION_KEY'),
     ],
 
     'paystack' => [

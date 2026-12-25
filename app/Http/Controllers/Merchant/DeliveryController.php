@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Merchant;
 
+use App\Jobs\RefreshFezDelivery;
+use App\Models\AuditLog;
 use App\Models\Delivery;
 use App\Models\DeliveryAccount;
 use App\Models\Order;
@@ -12,7 +14,7 @@ use App\Support\Permissions;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\DB;
 
 class DeliveryController extends MerchantController
 {
@@ -43,12 +45,17 @@ class DeliveryController extends MerchantController
         $secret = trim((string) ($data['fezSecretKey'] ?? '')) ?: $account->secretKey;
 
         if (($isNew || $request->boolean('enabled')) && (! $userId || ! $password)) {
-            return back()->withErrors(['fezUserId' => 'Enter the Fez Business user ID and password from your own Fez account before enabling delivery.'])->withInput();
+            return back()->withErrors(['fezUserId' => 'Enter the Fez Business user ID and password from your own Fez account before enabling delivery.'])->withInput($request->except(['fezUserId', 'fezPassword', 'fezSecretKey']));
+        }
+
+        if ($request->boolean('enabled') && (blank($data['pickupAddress'] ?? null) || blank($data['pickupState'] ?? null))) {
+            return back()->withErrors(['pickupAddress' => 'Enter the pickup address and pickup state before enabling Fez at checkout.'])->withInput($request->except(['fezUserId', 'fezPassword', 'fezSecretKey']));
         }
 
         $credentialsChanged = $isNew
             || $userId !== $account->userId
             || $password !== $account->password
+            || $secret !== $account->secretKey
             || ($data['environment'] !== $account->environment)
             || (($data['baseUrl'] ?? null) !== $account->baseUrl);
 
@@ -72,6 +79,18 @@ class DeliveryController extends MerchantController
             'tokenExpiresAt' => $credentialsChanged ? null : $account->tokenExpiresAt,
             'lastError' => $credentialsChanged ? null : $account->lastError,
         ])->save();
+
+        if ($account->enabled && $account->status !== 'CONNECTED') {
+            try {
+                $fez->authenticate($account, true);
+            } catch (\Throwable $e) {
+                $account->forceFill(['enabled' => false])->save();
+
+                return redirect()->route('settings', ['section' => 'delivery'])->withErrors(['fezUserId' => 'Your settings were saved, but Fez was not switched on at checkout because the connection test failed: '.$e->getMessage()]);
+            }
+
+            return redirect()->route('settings', ['section' => 'delivery'])->with('status', 'Fez connection tested and switched on at checkout. Keep your Fez wallet funded, because SalesDock does not collect delivery top-ups.');
+        }
 
         return redirect()->route('settings', ['section' => 'delivery'])->with('status', 'Fez delivery settings saved. Use Test connection to confirm your own Fez Business account works. Funding stays in Fez — SalesDock does not collect delivery top-ups.');
     }
@@ -130,54 +149,72 @@ class DeliveryController extends MerchantController
         return back()->with('status', 'Fez delivery cancelled. Any eligible refund goes back to the merchant Fez wallet.');
     }
 
-    public function webhook(Request $request, FezDelivery $fez, DeliveryBooking $booking): JsonResponse
+    public function registerWebhook(FezDelivery $fez): RedirectResponse
     {
-        $payload = (array) $request->json()->all();
-        $orderNumber = (string) ($payload['orderNumber'] ?? $payload['orderNo'] ?? '');
-        $status = (string) ($payload['status'] ?? $payload['orderStatus'] ?? '');
+        abort_unless($this->canManageDeliverySettings(), 403);
+        $account = DeliveryAccount::query()->where('tenantId', $this->tenantId())->firstOrFail();
+        $url = route('delivery.webhook.account', ['accountId' => $account->id]);
+        try {
+            $fez->registerWebhook($account, $url);
+        } catch (\Throwable $exception) {
+            report($exception);
 
-        $event = WebhookEvent::query()->firstOrCreate(
-            ['reference' => 'FEZ:'.$orderNumber.':'.($status ?: 'delivery_update').':'.(string) $request->header('X-Timestamp', '')],
-            [
-                'gateway' => 'FEZ',
-                'eventType' => $status ?: 'delivery_update',
-                'payload' => $payload,
-                'createdAt' => now(),
-            ]
-        );
-        if ($event->processed) {
-            return response()->json(['ok' => true, 'duplicate' => true]);
+            return back()->withErrors(['delivery' => 'Could not register the webhook. Confirm the saved Fez credentials and public HTTPS address, then retry.']);
         }
+        AuditLog::query()->create([
+            'tenantId' => $account->tenantId, 'userId' => $this->user()->id,
+            'action' => 'FEZ_WEBHOOK_REGISTERED',
+            'details' => ['accountId' => $account->id, 'environment' => $account->environment, 'url' => $url],
+            'timestamp' => now(),
+        ]);
 
-        if ($orderNumber === '' || $status === '') {
-            return response()->json(['ok' => false, 'message' => 'Missing orderNumber or status.'], 422);
+        return back()->with('status', 'Fez webhook registered for this business.');
+    }
+
+    public function webhook(Request $request, FezDelivery $fez, DeliveryBooking $booking, ?string $accountId = null): JsonResponse
+    {
+        $payload = $request->validate([
+            'orderNumber' => ['required_without:orderNo', 'string', 'max:255'],
+            'orderNo' => ['required_without:orderNumber', 'string', 'max:255'],
+            'status' => ['required_without:orderStatus', 'string', 'max:100'],
+            'orderStatus' => ['required_without:status', 'string', 'max:100'],
+        ]);
+        $orderNumber = $payload['orderNumber'] ?? $payload['orderNo'];
+        $status = $payload['status'] ?? $payload['orderStatus'];
+        $matches = Delivery::query()->where('provider', 'FEZ')->where('providerOrderNo', $orderNumber)
+            ->when($accountId !== null, fn ($query) => $query->where('deliveryAccountId', $accountId))
+            ->limit(2)->get();
+        if ($matches->count() !== 1) {
+            return response()->json(['ok' => false, 'message' => 'Delivery could not be matched to one Fez account.'], 404);
         }
-
-        $delivery = Delivery::query()->where('providerOrderNo', $orderNumber)->first();
-        if (! $delivery) {
-            Log::warning('Fez webhook for unknown delivery', ['orderNumber' => $orderNumber]);
-
-            return response()->json(['ok' => true, 'ignored' => true]);
-        }
-
+        $delivery = $matches->first();
         $account = $delivery->deliveryAccountId
             ? DeliveryAccount::query()->whereKey($delivery->deliveryAccountId)->first()
             : DeliveryAccount::query()->where('tenantId', $delivery->tenantId)->first();
-
-        if (! $account || ! $fez->webhookSignatureValid(
-            $account,
-            $orderNumber,
-            $status,
-            (string) $request->header('X-Timestamp', ''),
-            (string) $request->header('X-Signature', '')
+        $timestamp = (string) $request->header('X-Timestamp', '');
+        if (! $account || $account->tenantId !== $delivery->tenantId || ! $fez->webhookSignatureValid(
+            $account, $orderNumber, $status, $timestamp, (string) $request->header('X-Signature', '')
         )) {
-            return response()->json(['ok' => false, 'message' => 'Invalid Fez webhook signature.'], 401);
+            return response()->json(['ok' => false, 'message' => 'Invalid or expired Fez webhook signature.'], 401);
         }
 
-        $booking->applyWebhook($delivery, $status, $payload);
-        $event->forceFill(['processed' => true, 'processedAt' => now()])->save();
+        return DB::transaction(function () use ($delivery, $booking, $payload, $orderNumber, $status, $timestamp): JsonResponse {
+            $delivery = Delivery::query()->lockForUpdate()->findOrFail($delivery->id);
+            $event = WebhookEvent::query()->firstOrCreate(
+                ['reference' => 'FEZ:'.$delivery->id.':'.hash('sha256', $orderNumber."\n".$status."\n".$timestamp)],
+                ['gateway' => 'FEZ', 'eventType' => $status, 'payload' => $payload, 'createdAt' => now()]
+            );
+            if ($event->processed) {
+                RefreshFezDelivery::dispatch($delivery->id)->afterCommit();
 
-        return response()->json(['ok' => true]);
+                return response()->json(['ok' => true, 'duplicate' => true]);
+            }
+            $booking->applyWebhook($delivery, $status, $payload);
+            $event->forceFill(['processed' => true, 'processedAt' => now(), 'error' => null])->save();
+            RefreshFezDelivery::dispatch($delivery->id)->afterCommit();
+
+            return response()->json(['ok' => true]);
+        });
     }
 
     private function deliveryForOrder(Order $order): Delivery

@@ -3,12 +3,21 @@
 @section('title', 'POS | SalesDock')
 
 @section('content')
+    <x-ui.receipt-print />
     @php
         $categories = $products->pluck('category')->filter()->unique()->sort()->values();
         $paymentMethods = $checkoutPolicy->enabledPosPaymentMethods();
         $defaultPaymentMethod = array_key_first($paymentMethods) ?? '';
     @endphp
 
+    <details class="card" id="pos-payment-queue" @if (empty($awaitingPayments)) hidden @endif>
+        <summary>Recent payment requests — waiting, paid and expired</summary>
+        <div id="pos-payment-queue-items" aria-live="polite">
+            @foreach ($awaitingPayments as $payment)
+                <p><a href="{{ $payment['url'] }}">{{ $payment['reference'] }} · {{ $payment['amount'] }} · {{ $payment['status'] }}</a></p>
+            @endforeach
+        </div>
+    </details>
     {{-- Offline banner --}}
     <div id="pos-offline-banner" class="pos-offline-banner" hidden>
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55M5 12.55a10.94 10.94 0 0 1 5.17-2.39M10.71 5.05A16 16 0 0 1 22.56 9M1.42 9a15.91 15.91 0 0 1 4.7-2.88M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></svg>
@@ -211,7 +220,7 @@
             <p class="pos-receipt-prompt">Print receipt?</p>
             <div class="pos-modal-foot">
                 <button type="button" id="pos-no-receipt">No, done</button>
-                <a id="pos-print-receipt" href="#" target="_blank">Yes, print</a>
+                <a id="pos-print-receipt" href="#" data-print-receipt>Yes, print</a>
             </div>
         </div>
     </div>
@@ -502,6 +511,22 @@
                 const response = await fetch(@json(route('pos.stock')), {headers: {Accept: 'application/json'}, cache: 'no-store'});
                 if (!response.ok) return;
                 const data = await response.json();
+                if (Array.isArray(data.awaitingPayments)) {
+                    const queue = document.getElementById('pos-payment-queue-items');
+                    const signature = JSON.stringify(data.awaitingPayments);
+                    if (queue.dataset.signature !== signature) {
+                        queue.replaceChildren(...data.awaitingPayments.map(payment => {
+                            const row = document.createElement('p');
+                            const link = document.createElement('a');
+                            link.href = payment.url;
+                            link.textContent = `${payment.reference} · ${payment.amount} · ${payment.status}`;
+                            row.append(link);
+                            return row;
+                        }));
+                        queue.dataset.signature = signature;
+                    }
+                    document.getElementById('pos-payment-queue').hidden = data.awaitingPayments.length === 0;
+                }
                 if (data.paymentMethods) {
                     const methods = Object.entries(data.paymentMethods);
                     const visible = Array.from(document.querySelectorAll('.pos-pay button[data-method]')).map((button) => button.dataset.method);

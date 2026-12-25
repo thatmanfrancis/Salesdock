@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Contracts\PaymentGateway;
 use App\Models\PlatformSetting;
+use App\Models\Tenant;
 use InvalidArgumentException;
 
 class PaymentManager
@@ -18,9 +19,31 @@ class PaymentManager
         return $this->driver(PlatformSetting::payment()['provider']);
     }
 
+    public function forPos(Tenant $tenant): PaymentGateway
+    {
+        return $tenant->posPaymentProvider ? $this->driver($tenant->posPaymentProvider) : $this->active();
+    }
+
     public function recurringEnabled(): bool
     {
         return PlatformSetting::payment()['recurring_enabled'] && $this->active()->ready();
+    }
+
+    /**
+     * SalesDock's own card form is offered only for Flutterwave direct charges, once an admin switches it on.
+     */
+    public function cardForm(): ?Flutterwave
+    {
+        $settings = PlatformSetting::payment();
+
+        return $settings['card_form_enabled'] && $settings['provider'] === 'flutterwave'
+            && $this->flutterwave->ready() && $this->flutterwave->encryptionKey() !== null ? $this->flutterwave : null;
+    }
+
+    /** Bank transfer is the second way to pay for a subscription. It never renews automatically. */
+    public function transferEnabled(): bool
+    {
+        return PlatformSetting::payment()['transfer_enabled'] && $this->active()->ready();
     }
 
     public function driver(string $name): PaymentGateway

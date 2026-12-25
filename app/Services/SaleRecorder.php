@@ -25,6 +25,8 @@ use Illuminate\Validation\ValidationException;
 
 class SaleRecorder
 {
+    public const POS_RESERVATION_MINUTES = 15;
+
     public function __construct(private BranchInventory $stock) {}
 
     public function sell(string $tenantId, array $lines, array $meta): Order
@@ -174,14 +176,17 @@ class SaleRecorder
                 'orderId' => $order->id,
                 'tenantId' => $tenantId,
                 'gateway' => $verificationRequired || $method === 'CARD'
-                    ? strtoupper((string) (PlatformSetting::payment()['provider'] ?? 'CARD'))
+                    ? strtoupper((string) (($isPos ? $tenant->posPaymentProvider : null) ?: (PlatformSetting::payment()['provider'] ?? 'CARD')))
                     : ($method === 'TRANSFER' ? 'TRANSFER' : ($method === 'POS_TERMINAL' ? 'POS_TERMINAL' : 'CASH')),
                 'method' => $method,
                 'amount' => $netAmount,
                 'status' => $complete ? 'SUCCESS' : 'PENDING',
                 'reference' => $order->paymentRef,
                 'completedAt' => $complete ? now() : null,
-                'metadata' => ['branchId' => $order->branchId, 'cashierId' => $order->cashierId],
+                'metadata' => array_filter([
+                    'branchId' => $order->branchId, 'cashierId' => $order->cashierId,
+                    'reservationExpiresAt' => $verificationRequired ? now()->addMinutes(self::POS_RESERVATION_MINUTES)->toIso8601String() : null,
+                ], fn ($value) => $value !== null),
             ]);
 
             if ($complete) {
@@ -237,8 +242,37 @@ class SaleRecorder
         DB::transactionLevel() > 0 ? $run() : DB::transaction($run);
     }
 
+    public function expirePosReservation(Order $order): bool
+    {
+        return DB::transaction(function () use ($order): bool {
+            $order = Order::query()->lockForUpdate()->findOrFail($order->id);
+            if ($order->channel !== 'POS' || ! $order->paymentVerificationRequired || $order->status !== 'PENDING') {
+                return false;
+            }
+            $transaction = Transaction::query()->where('orderId', $order->id)->lockForUpdate()->firstOrFail();
+            $metadata = $transaction->metadata ?? [];
+            $deadline = $metadata['reservationExpiresAt'] ?? null;
+            if (! $deadline || now()->lt(now()->parse($deadline))) {
+                return false;
+            }
+            foreach (OrderItem::query()->where('orderId', $order->id)->orderBy('productId')->get() as $item) {
+                $product = Product::query()->where('tenantId', $order->tenantId)->lockForUpdate()->find($item->productId);
+                if ($product) {
+                    $product->forceFill(['reservedQty' => max(0, (int) $product->reservedQty - (int) $item->quantity)])->save();
+                }
+            }
+            $order->forceFill(['status' => 'CANCELLED', 'cancelReason' => 'Payment reservation expired after 15 minutes.', 'cancelledAt' => now()])->save();
+            $metadata['reservationExpiredAt'] = now()->toIso8601String();
+            $transaction->forceFill(['metadata' => $metadata])->save();
+
+            return true;
+        });
+    }
+
     public function completePending(Order $order, string $gatewayRef, bool $verified = false): Order
     {
+        $this->expirePosReservation($order);
+
         return DB::transaction(function () use ($order, $gatewayRef, $verified) {
             $order = Order::query()->lockForUpdate()->findOrFail($order->id);
             if ($order->status === 'COMPLETED') {

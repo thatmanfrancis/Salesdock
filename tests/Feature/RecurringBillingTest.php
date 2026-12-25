@@ -31,6 +31,10 @@ class RecurringBillingTest extends TestCase
 
     private bool $verificationUnavailable = false;
 
+    private bool $verificationMissing = false;
+
+    private mixed $chargeReply = null;
+
     private bool $reusable = true;
 
     private string $channel = 'card';
@@ -784,6 +788,52 @@ class RecurringBillingTest extends TestCase
         return [$owner, $invoice];
     }
 
+    public function test_renewal_the_bank_must_approve_asks_the_owner_and_gives_up_after_a_day(): void
+    {
+        [$owner, $invoice, $subscription] = $this->dueFlutterwaveRenewal();
+        $this->chargeReply = Http::response(['status' => 'success', 'data' => ['status' => 'pending', 'meta' => ['authorization' => ['mode' => 'redirect', 'redirect' => 'https://bank.example/approve']]]]);
+        $this->verificationStatus = 'pending';
+
+        $this->artisan('subscriptions:renew')->assertExitCode(0);
+
+        $renewal = BillingInvoice::query()->where('invoiceNumber', 'like', 'REN-%')->firstOrFail();
+        $this->assertSame('PENDING', $renewal->status);
+        $this->assertTrue($subscription->fresh()->autoRenew);
+        $this->get(route('billing'))->assertOk()->assertSee('https://bank.example/approve', false);
+        Http::assertSent(fn (ClientRequest $request): bool => $this->isCharge($request) && str_contains((string) $request['redirect_url'], $renewal->invoiceNumber));
+
+        $this->travel(25)->hours();
+        $this->artisan('subscriptions:renew')->assertExitCode(0);
+
+        $this->assertSame('FAILED', $renewal->fresh()->status);
+        $this->assertFalse($subscription->fresh()->autoRenew);
+        $this->get(route('billing'))->assertOk()->assertDontSee('https://bank.example/approve', false);
+    }
+
+    public function test_refused_renewal_with_no_provider_charge_does_not_lock_the_shop_out_of_paying(): void
+    {
+        [$owner, $invoice, $subscription] = $this->dueFlutterwaveRenewal();
+        $this->chargeReply = Http::response(['status' => 'error', 'message' => 'Not allowed'], 400);
+        $this->verificationMissing = true;
+
+        $this->artisan('subscriptions:renew')->assertExitCode(0);
+
+        $this->assertSame('FAILED', BillingInvoice::query()->where('invoiceNumber', 'like', 'REN-%')->firstOrFail()->status);
+        $this->assertFalse($subscription->fresh()->autoRenew);
+        $this->assertFalse(app(RecurringBilling::class)->hasUncertainRenewal($owner->tenantId));
+    }
+
+    /** @return array{0: User, 1: BillingInvoice, 2: Subscription} */
+    private function dueFlutterwaveRenewal(): array
+    {
+        [$owner, $invoice] = $this->shop('flutterwave');
+        $this->fakeGateway();
+        $subscription = $this->activate($owner, $invoice, 'flutterwave');
+        $this->travelTo($subscription->currentPeriodEnd->copy()->addMinute());
+
+        return [$owner, $invoice, $subscription];
+    }
+
     private function start(User $owner, BillingInvoice $invoice, bool $auto = true): void
     {
         $this->withoutMiddleware(ShareWorkspace::class)->actingAs($owner)
@@ -818,7 +868,7 @@ class RecurringBillingTest extends TestCase
             'api.paystack.co/transaction/initialize' => Http::response(['status' => true, 'data' => ['authorization_url' => 'https://checkout.paystack.com/test']]),
             'api.flutterwave.com/v3/payments' => Http::response(['status' => 'success', 'data' => ['link' => 'https://checkout.flutterwave.com/test']]),
             'api.paystack.co/transaction/charge_authorization' => Http::response(['status' => true, 'data' => []]),
-            'api.flutterwave.com/v3/tokenized-charges' => Http::response(['status' => 'success', 'data' => []]),
+            'api.flutterwave.com/v3/tokenized-charges' => fn () => $this->chargeReply ?? Http::response(['status' => 'success', 'data' => []]),
             'api.paystack.co/transaction/verify/*' => fn (ClientRequest $request) => $this->verification('paystack', rawurldecode(basename(parse_url($request->url(), PHP_URL_PATH)))),
             'api.flutterwave.com/v3/transactions/verify_by_reference?*' => fn (ClientRequest $request) => $this->verification('flutterwave', $request['tx_ref']),
         ]);
@@ -830,6 +880,9 @@ class RecurringBillingTest extends TestCase
             return Http::response(['message' => 'Unavailable'], 503);
         }
         $renewal = str_starts_with($reference, 'REN-');
+        if ($renewal && $this->verificationMissing) {
+            return Http::response(['status' => 'error', 'message' => 'No transaction was found for this id'], 400);
+        }
         if ($provider === 'paystack') {
             return Http::response(['status' => true, 'data' => [
                 'id' => $renewal ? 789 : 123, 'reference' => $reference, 'amount' => (int) ($this->verificationAmount * 100), 'currency' => 'NGN',

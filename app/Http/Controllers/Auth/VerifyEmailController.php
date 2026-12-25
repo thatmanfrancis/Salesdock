@@ -85,8 +85,9 @@ class VerifyEmailController extends Controller
         $request->session()->forget('verification_email');
         Auth::login($owner);
         $request->session()->regenerate();
+        $request->session()->put('signup_completed', true);
 
-        return redirect($owner->homePath());
+        return redirect()->route('register.complete');
     }
 
     /**

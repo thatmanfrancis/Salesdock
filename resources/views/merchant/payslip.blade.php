@@ -11,7 +11,7 @@
 
         .doc-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-bottom: 1rem; border-bottom: 2px solid #16a34a; margin-bottom: 1.25rem; }
         .doc-brand { display: flex; align-items: center; gap: 0.5rem; }
-        .doc-brand img { height: 1.75rem; }
+        .doc-brand img { height: 3.25rem; width: auto; }
         .doc-brand strong { font-size: 0.9rem; color: #16a34a; }
         .doc-title { text-align: right; }
         .doc-title h1 { margin: 0; font-size: 1.2rem; }
@@ -45,7 +45,7 @@
 <main>
     <div class="doc-header">
         <div class="doc-brand">
-            <img src="{{ asset('SalesDock.svg') }}" alt="SalesDock">
+            <img src="{{ asset('salesdock-logo.png') }}" alt="SalesDock">
             <strong>SalesDock</strong>
         </div>
         <div class="doc-title">

@@ -51,7 +51,7 @@
 
         <h2 id="billing">4. Plans and billing</h2>
         <ul>
-            <li>Plans are priced in Naira and billed monthly, quarterly or annually in advance. Software subscription checkout is by card through the payment provider identified at checkout, currently Flutterwave or Paystack.</li>
+            <li>Plans are priced in Naira and billed monthly, quarterly or annually in advance. Software subscription checkout is by card, or by bank transfer where offered, through the payment provider identified at checkout, currently Flutterwave or Paystack.</li>
             <li>The features and limits of each plan are shown on our website and on your Billing page.</li>
             <li>You may renew manually from Billing. Where available, the signed-in shop owner may separately opt in to automatic card renewal at checkout, or enable it in Billing by approving the displayed next amount, date and schedule and reverifying the card used for the current paid subscription. Enabling it in Billing does not take a payment today. Approval boxes are unchecked by default. Connecting a merchant collection bank account does not authorise subscription debits.</li>
             <li>Automatic renewal requires a reusable authorisation confirmed by the payment provider and is governed by our <a href="{{ route('recurring.terms') }}">Recurring Card Payment Authorisation</a>. We send a renewal reminder through the dashboard and attempt email delivery before automatic billing. We submit at most one automatic charge for a billing period and reconcile uncertain results before allowing another payment.</li>

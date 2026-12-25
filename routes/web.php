@@ -10,7 +10,9 @@ use App\Http\Controllers\Auth\SelectPlanController;
 use App\Http\Controllers\Auth\VerifyEmailController;
 use App\Http\Controllers\Auth\WelcomeBackController;
 use App\Http\Controllers\Billing\AutoRenewController;
+use App\Http\Controllers\Billing\CardPaymentController;
 use App\Http\Controllers\Billing\PaymentController;
+use App\Http\Controllers\Billing\TransferPaymentController;
 use App\Http\Controllers\Merchant\DeliveryController;
 use App\Http\Controllers\Merchant\DeskController;
 use App\Http\Controllers\Merchant\OfficeController;
@@ -63,10 +65,15 @@ Route::get('/select-plan', [SelectPlanController::class, 'create'])->middleware(
 Route::post('/select-plan', [SelectPlanController::class, 'store'])->middleware('throttle:auth-token')->name('select-plan.store');
 Route::get('/pay/{invoice}', [PaymentController::class, 'checkout'])->name('billing.checkout');
 Route::post('/pay/{invoice}/start', [PaymentController::class, 'start'])->middleware('throttle:10,1')->name('billing.start');
+Route::post('/pay/{invoice}/card', [CardPaymentController::class, 'charge'])->middleware('throttle:10,1')->name('billing.card');
+Route::post('/pay/{invoice}/card/otp', [CardPaymentController::class, 'otp'])->middleware('throttle:10,1')->name('billing.card.otp');
+Route::post('/pay/{invoice}/transfer', [TransferPaymentController::class, 'store'])->middleware('throttle:10,1')->name('billing.transfer');
+Route::get('/pay/{invoice}/transfer', [TransferPaymentController::class, 'show'])->middleware('throttle:30,1')->name('billing.transfer.status');
 Route::get('/billing/verify', [PaymentController::class, 'verify'])->name('billing.verify');
 Route::post('/billing/webhook', [PaymentController::class, 'webhook'])->name('billing.webhook');
 Route::post('/billing/webhook/paystack', [PaymentController::class, 'webhookPaystack'])->name('billing.webhook.paystack');
 Route::post('/delivery/webhook/fez', [DeliveryController::class, 'webhook'])->name('delivery.webhook');
+Route::post('/delivery/webhook/fez/{accountId}', [DeliveryController::class, 'webhook'])->name('delivery.webhook.account');
 
 // HTTP scheduler endpoint — pinged every minute by cron-job.org (no cPanel cron needed)
 Route::get('/scheduler/run', function (Request $request) {
@@ -99,6 +106,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/profile/recovery-email', [PasswordController::class, 'sendRecoveryConfirmation'])->middleware('throttle:auth-session')->name('recovery-email.send');
     Route::get('/profile/recovery-email/confirm', [PasswordController::class, 'confirmRecoveryEmail'])->middleware('throttle:auth-token')->name('recovery-email.confirm');
     Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
+    Route::get('/signup-complete', [RegisterController::class, 'complete'])->name('register.complete');
     Route::get('/welcome-back', [WelcomeBackController::class, 'show'])->name('welcome-back');
     Route::post('/welcome-back', [WelcomeBackController::class, 'store'])->middleware('throttle:auth-session')->name('welcome-back.store');
     Route::get('/complete-profile', [CompleteProfileController::class, 'show'])->name('complete-profile');
@@ -115,11 +123,13 @@ Route::middleware('auth')->group(function () {
         Route::get('/pos/payments/{order}', [PosPaymentController::class, 'show'])->name('pos.payments.show');
         Route::post('/pos/payments/{order}/start', [PosPaymentController::class, 'start'])->middleware('throttle:10,1')->name('pos.payments.start');
         Route::post('/pos/payments/{order}/refresh', [PosPaymentController::class, 'refresh'])->middleware('throttle:10,1')->name('pos.payments.refresh');
+        Route::post('/pos/payments/{order}/collect', [PosPaymentController::class, 'collect'])->middleware('throttle:10,1')->name('pos.payments.collect');
         Route::get('/pos/payments/{order}/return', [PosPaymentController::class, 'refresh'])->middleware('throttle:10,1')->name('pos.payments.return');
         Route::get('/pos/payments/{order}/status', [PosPaymentController::class, 'status'])->middleware('throttle:60,1')->name('pos.payments.status');
         Route::get('/pos/stock', [DeskController::class, 'posStock'])->middleware('throttle:60,1')->name('pos.stock');
         Route::post('/pos/void', [DeskController::class, 'voidRegister'])->name('pos.void');
         Route::post('/pos/holds/{hold}/restore', [DeskController::class, 'restoreHold'])->name('pos.holds.restore');
+        Route::get('/pos/holds/{hold}/drop', fn () => redirect()->route('pos')->with('status', 'Use the Drop button in Holds to cancel a parked sale.'));
         Route::post('/pos/holds/{hold}/drop', [DeskController::class, 'dropHold'])->name('pos.holds.drop');
         Route::get('/products', [DeskController::class, 'products'])->name('products');
         Route::get('/products/sku', [DeskController::class, 'suggestSku'])->name('products.sku');
@@ -208,6 +218,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/settings/bank-account/resolve', [OfficeController::class, 'resolveBankAccount'])->middleware('throttle:10,1')->name('settings.bank-account.resolve');
         Route::post('/settings/delivery', [DeliveryController::class, 'updateAccount'])->name('settings.delivery');
         Route::post('/settings/delivery/test', [DeliveryController::class, 'testAccount'])->name('settings.delivery.test');
+        Route::post('/settings/delivery/webhook', [DeliveryController::class, 'registerWebhook'])->middleware('throttle:3,1')->name('settings.delivery.webhook');
         Route::post('/orders/{order}/delivery/book', [DeliveryController::class, 'book'])->name('orders.delivery.book');
         Route::post('/deliveries/{delivery}/refresh', [DeliveryController::class, 'refresh'])->name('deliveries.refresh');
         Route::post('/deliveries/{delivery}/cancel', [DeliveryController::class, 'cancel'])->name('deliveries.cancel');
@@ -298,6 +309,8 @@ Route::middleware('auth')->group(function () {
             Route::post('/settings/contact', [PlatformController::class, 'updateContact'])->name('admin.settings.contact');
             Route::post('/settings/payments', [PlatformController::class, 'updatePayments'])->name('admin.settings.payments');
             Route::post('/settings/whatsapp', [PlatformController::class, 'updateZohoWhatsApp'])->name('admin.settings.whatsapp');
+            Route::post('/settings/whatsapp/cpaas', [PlatformController::class, 'updateZohoCpaas'])->name('admin.settings.cpaas');
+            Route::post('/settings/whatsapp/cpaas/test', [PlatformController::class, 'testZohoCpaas'])->middleware('throttle:5,1')->name('admin.settings.cpaas.test');
             Route::post('/settings/analytics', [PlatformController::class, 'updateAnalytics'])->name('admin.settings.analytics');
             Route::post('/settings/delivery', [PlatformController::class, 'updateDelivery'])->name('admin.settings.delivery');
             Route::get('/support', [AdminSupportController::class, 'index'])->name('admin.support');

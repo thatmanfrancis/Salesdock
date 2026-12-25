@@ -195,6 +195,9 @@ class RestockWatcher
         ]));
     }
 
+    /**
+     * Alerts the shop owner only. The supplier hears nothing until the owner sends the purchase order.
+     */
     private function notifyWhatsApp(Tenant $tenant, Supplier $supplier, PurchaseOrder $order, Product $product, string $stockText): void
     {
         $ref = strtoupper(substr($order->id, -8));
@@ -208,16 +211,9 @@ class RestockWatcher
             'status' => $stockText,
         ];
 
-        defer(function () use ($tenant, $supplier, $placeholders) {
-            $whatsapp = app(ZohoWhatsApp::class);
-            $ownerPhone = PhoneNumber::e164((string) $tenant->phone);
-            if ($ownerPhone) {
-                $whatsapp->sendRestockAlert($ownerPhone, $placeholders, (string) $tenant->name);
-            }
-            $supplierPhone = PhoneNumber::e164((string) $supplier->contactWhatsapp);
-            if ($supplierPhone) {
-                $whatsapp->sendRestockAlert($supplierPhone, $placeholders, (string) $supplier->name);
-            }
-        });
+        $ownerPhone = PhoneNumber::e164((string) $tenant->phone);
+        if ($ownerPhone) {
+            defer(fn () => app(ZohoWhatsApp::class)->sendRestockAlert($ownerPhone, $placeholders, (string) $tenant->name));
+        }
     }
 }

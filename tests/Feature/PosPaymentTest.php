@@ -21,6 +21,7 @@ use App\Services\PaymentManager;
 use App\Services\PosPayments;
 use App\Services\SaleRecorder;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -221,6 +222,156 @@ class PosPaymentTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_paid_receipt_has_correct_total_and_no_order_management_controls(): void
+    {
+        [$user, $product] = $this->shop();
+        $order = app(SaleRecorder::class)->sell($user->tenantId, [['productId' => $product->id, 'qty' => 2]], ['method' => 'CASH', 'cashierId' => $user->id]);
+
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user)
+            ->get(route('orders.show', ['order' => $order, 'receipt' => 1]))
+            ->assertOk()->assertSee('data-sale-receipt', false)->assertSee('TOTAL PAID')->assertSee('₦215.00')
+            ->assertSee('Milk')->assertDontSee('Select status')->assertHeader('Cache-Control', 'no-store, private');
+    }
+
+    public function test_unpaid_sale_cannot_print_a_paid_receipt(): void
+    {
+        [$user, $product] = $this->shop(['requireVerifiedPayments' => true]);
+        $order = $this->pending($user, $product);
+
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user)
+            ->get(route('orders.show', ['order' => $order, 'receipt' => 1]))->assertStatus(409);
+    }
+
+    public function test_cashier_can_print_own_sale_without_order_management_access(): void
+    {
+        [$user, $product] = $this->shop();
+        $order = app(SaleRecorder::class)->sell($user->tenantId, [['productId' => $product->id, 'qty' => 1]], ['method' => 'CASH', 'cashierId' => $user->id]);
+        $role = Role::query()->create(['tenantId' => $user->tenantId, 'name' => 'Cashier', 'role' => 'CASHIER', 'permissions' => ['canUsePOS' => true]]);
+        $user->update(['roleId' => $role->id]);
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user);
+
+        $this->get(route('orders.show', ['order' => $order, 'receipt' => 1]))->assertOk();
+        $this->get(route('orders.show', $order))->assertForbidden();
+        [$stranger] = $this->shop();
+        $this->actingAs($stranger)->get(route('orders.show', ['order' => $order, 'receipt' => 1]))->assertNotFound();
+    }
+
+    public function test_owner_provider_change_requires_password_and_preserves_existing_attempts(): void
+    {
+        [$user, $product] = $this->shop(['requireVerifiedPayments' => true]);
+        $order = $this->pending($user, $product);
+        $user->update(['passwordHash' => Hash::make('owner-password')]);
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user);
+
+        $this->post(route('settings.update'), ['section' => 'payments', 'posPaymentProvider' => 'flutterwave'])
+            ->assertSessionHasErrors('password');
+        $this->assertNull($user->tenant->fresh()->posPaymentProvider);
+        $this->post(route('settings.update'), ['section' => 'payments', 'posPaymentProvider' => 'flutterwave', 'password' => 'owner-password'])
+            ->assertSessionHasNoErrors()->assertRedirect();
+
+        $this->assertSame('flutterwave', $user->tenant->fresh()->posPaymentProvider);
+        $this->assertSame('PAYSTACK', Transaction::query()->where('orderId', $order->id)->value('gateway'));
+    }
+
+    #[TestWith(['paystack'])]
+    #[TestWith(['flutterwave'])]
+    public function test_transfer_account_uses_business_provider_and_is_reused(string $provider): void
+    {
+        $this->freezeTime();
+        [$user, $product] = $this->shop(['requireVerifiedPayments' => true, 'posPaymentProvider' => $provider]);
+        PlatformSetting::writePayment(['provider' => 'paystack', 'flutterwave' => ['secret_key' => 'FLWSECK_TEST-example-X']]);
+        StorefrontConfig::query()->where('tenantId', $user->tenantId)->update(['flutterwaveSubaccountId' => 'RS_shop']);
+        $order = app(SaleRecorder::class)->sell($user->tenantId, [['productId' => $product->id, 'qty' => 2]], [
+            'method' => 'TRANSFER', 'branchId' => $user->branchId, 'cashierId' => $user->id,
+        ]);
+        Http::preventStrayRequests();
+        Http::fake([
+            'api.paystack.co/charge' => function ($request) {
+                return Http::response(['status' => true, 'data' => ['reference' => $request['reference'], 'account_number' => '0123456789', 'account_name' => 'Test shop', 'bank' => ['name' => 'Test Bank'], 'account_expires_at' => $request['bank_transfer']['account_expires_at']]]);
+            },
+            'api.flutterwave.com/v3/charges?type=bank_transfer' => Http::response(['status' => 'success', 'meta' => ['authorization' => [
+                'transfer_account' => '0123456789', 'transfer_bank' => 'Test Bank', 'transfer_note' => 'Test shop', 'transfer_amount' => 215,
+            ]]]),
+        ]);
+
+        $first = app(PosPayments::class)->start($order);
+        Tenant::query()->whereKey($user->tenantId)->update(['posPaymentProvider' => $provider === 'paystack' ? 'flutterwave' : 'paystack']);
+        $this->assertSame($first, app(PosPayments::class)->start($order));
+
+        $transaction = Transaction::query()->where('orderId', $order->id)->firstOrFail();
+        $this->assertSame(strtoupper($provider), $transaction->gateway);
+        $this->assertSame('0123456789', $transaction->metadata['transferAccount']['accountNumber']);
+        $this->assertSame('PENDING', $order->fresh()->status);
+        $this->assertSame(2, $product->fresh()->reservedQty);
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user)->get(route('pos.payments.show', $order))->assertOk()->assertSee('0123456789')->assertSee('Park payment and serve next customer');
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request): bool => $provider === 'paystack'
+            ? $request['subaccount'] === 'ACCT_shop' && $request['amount'] === 21500
+            : $request['subaccounts'][0]['id'] === 'RS_shop' && (float) $request['amount'] === 215.0 && $request['is_permanent'] === false);
+    }
+
+    public function test_uncertain_transfer_creation_is_not_retried_blindly(): void
+    {
+        [$user, $product] = $this->shop(['requireVerifiedPayments' => true]);
+        $order = app(SaleRecorder::class)->sell($user->tenantId, [['productId' => $product->id, 'qty' => 2]], ['method' => 'TRANSFER', 'cashierId' => $user->id]);
+        Http::preventStrayRequests();
+        Http::fake(['api.paystack.co/charge' => Http::failedConnection()]);
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user);
+
+        $this->post(route('pos.payments.start', $order))->assertSessionHasErrors('payment');
+        $this->post(route('pos.payments.start', $order))->assertSessionHasErrors('payment');
+
+        $this->assertSame('UNCERTAIN', Transaction::query()->first()->metadata['checkoutState']);
+        $this->assertSame('PENDING', $order->fresh()->status);
+        Http::assertSentCount(1);
+    }
+
+    public function test_register_payment_queue_does_not_expose_another_cashiers_or_tenants_sales(): void
+    {
+        [$user, $product] = $this->shop(['requireVerifiedPayments' => true]);
+        $own = $this->pending($user, $product);
+        $otherCashier = User::query()->create(['tenantId' => $user->tenantId, 'branchId' => $user->branchId, 'roleId' => $user->roleId, 'name' => 'Other', 'email' => 'other@example.test']);
+        $this->pending($otherCashier, $product);
+        [$otherUser, $otherProduct] = $this->shop(['requireVerifiedPayments' => true]);
+        $this->pending($otherUser, $otherProduct);
+
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user)->getJson(route('pos.stock'))
+            ->assertOk()->assertJsonCount(1, 'awaitingPayments')->assertJsonPath('awaitingPayments.0.reference', $own->paymentRef);
+    }
+
+    public function test_goods_collection_requires_verified_payment_and_is_idempotent(): void
+    {
+        $this->freezeTime();
+        [$user, $product] = $this->shop(['requireVerifiedPayments' => true]);
+        $order = $this->pending($user, $product);
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user);
+
+        $this->post(route('pos.payments.collect', $order))->assertSessionHasErrors('payment');
+        $this->assertArrayNotHasKey('collectedAt', Transaction::query()->first()->metadata);
+        app(SaleRecorder::class)->completePending($order, 'verified-123', verified: true);
+        $this->post(route('pos.payments.collect', $order))->assertRedirect();
+        $collectedAt = Transaction::query()->first()->metadata['collectedAt'];
+        $this->travel(1)->minutes();
+        $this->post(route('pos.payments.collect', $order))->assertRedirect();
+
+        $this->assertSame($collectedAt, Transaction::query()->first()->metadata['collectedAt']);
+        $this->assertSame($user->id, Transaction::query()->first()->metadata['collectedBy']);
+        $this->assertSame(8, $product->fresh()->currentStock);
+        $this->assertDatabaseCount('sales_ledger', 1);
+    }
+
+    public function test_collection_is_forbidden_for_another_tenants_sale(): void
+    {
+        [$owner, $product] = $this->shop(['requireVerifiedPayments' => true]);
+        $order = $this->pending($owner, $product);
+        [$stranger] = $this->shop();
+
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($stranger)
+            ->post(route('pos.payments.collect', $order))->assertNotFound();
+
+        $this->assertArrayNotHasKey('collectedAt', Transaction::query()->where('orderId', $order->id)->first()->metadata);
+    }
+
     public function test_late_payment_is_flagged_without_reviving_cancelled_sale(): void
     {
         [$user, $product] = $this->shop(['requireVerifiedPayments' => true]);
@@ -239,6 +390,82 @@ class PosPaymentTest extends TestCase
         $this->assertTrue(Transaction::query()->first()->metadata['needsReview']);
         $this->assertDatabaseCount('sales_ledger', 0);
         $this->assertDatabaseHas('notifications', ['type' => 'AUDIT_ALERT', 'entityId' => $order->id]);
+        Http::assertSentCount(1);
+    }
+
+    public function test_fixed_deadline_releases_only_expired_verified_reservations_once(): void
+    {
+        $this->freezeTime();
+        [$user, $product] = $this->shop(['requireVerifiedPayments' => true]);
+        $expired = $this->pending($user, $product);
+        $deadline = Transaction::query()->where('orderId', $expired->id)->first()->metadata['reservationExpiresAt'];
+        $this->travel(10)->minutes();
+        $waiting = $this->pending($user, $product);
+        $this->travel(5)->minutes();
+
+        $this->artisan('payments:expire-pos-reservations')->assertSuccessful();
+        $this->artisan('payments:expire-pos-reservations')->assertSuccessful();
+
+        $this->assertSame('CANCELLED', $expired->fresh()->status);
+        $this->assertSame('PENDING', $waiting->fresh()->status);
+        $this->assertSame(2, $product->fresh()->reservedQty);
+        $this->assertSame(10, $product->fresh()->currentStock);
+        $this->assertSame($deadline, Transaction::query()->where('orderId', $expired->id)->first()->metadata['reservationExpiresAt']);
+        $this->assertDatabaseCount('sales_ledger', 0);
+    }
+
+    public function test_expiry_preserves_paid_sales_and_existing_manual_holds(): void
+    {
+        $this->freezeTime();
+        [$user, $product] = $this->shop(['requireVerifiedPayments' => true]);
+        $paid = $this->pending($user, $product);
+        app(SaleRecorder::class)->completePending($paid, 'verified-123', verified: true);
+        Tenant::query()->whereKey($user->tenantId)->update(['requireVerifiedPayments' => false]);
+        $manual = $this->pending($user, $product);
+        $this->travel(16)->minutes();
+
+        $this->artisan('payments:expire-pos-reservations')->assertSuccessful();
+
+        $this->assertSame('COMPLETED', $paid->fresh()->status);
+        $this->assertSame('PENDING', $manual->fresh()->status);
+        $this->assertSame(8, $product->fresh()->currentStock);
+        $this->assertSame(2, $product->fresh()->reservedQty);
+        $this->assertDatabaseCount('sales_ledger', 1);
+    }
+
+    public function test_expired_checkout_cannot_be_reopened_or_extend_its_deadline(): void
+    {
+        $this->freezeTime();
+        [$user, $product] = $this->shop(['requireVerifiedPayments' => true]);
+        $order = $this->pending($user, $product);
+        $this->travel(15)->minutes();
+        Http::preventStrayRequests();
+
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user)
+            ->post(route('pos.payments.start', $order))->assertSessionHasErrors('payment');
+
+        $this->assertSame('CANCELLED', $order->fresh()->status);
+        $this->assertSame(0, $product->fresh()->reservedQty);
+        Http::assertNothingSent();
+    }
+
+    public function test_payment_after_deadline_is_reviewed_even_before_scheduler_runs(): void
+    {
+        $this->freezeTime();
+        [$user, $product] = $this->shop(['requireVerifiedPayments' => true]);
+        $order = $this->pending($user, $product);
+        $this->prepareAttempt($order);
+        $this->travel(15)->minutes();
+        Http::preventStrayRequests();
+        Http::fake(['api.paystack.co/transaction/123' => Http::response(['status' => true, 'data' => $this->providerPayment($order)])]);
+
+        $this->webhook(['event' => 'charge.success', 'data' => ['id' => 123]])->assertOk();
+
+        $this->assertSame('CANCELLED', $order->fresh()->status);
+        $this->assertSame(0, $product->fresh()->reservedQty);
+        $this->assertSame(10, $product->fresh()->currentStock);
+        $this->assertTrue(Transaction::query()->first()->metadata['needsReview']);
+        $this->assertDatabaseCount('sales_ledger', 0);
         Http::assertSentCount(1);
     }
 
@@ -278,6 +505,51 @@ class PosPaymentTest extends TestCase
         $this->assertSame('PENDING', $order->fresh()->status);
         $this->assertSame(2, $product->fresh()->reservedQty);
         Http::assertSentCount(2);
+    }
+
+    public function test_visiting_drop_url_returns_to_register_without_cancelling_hold(): void
+    {
+        [$user, $product] = $this->shop();
+        $order = $this->pending($user, $product);
+        $hold = Hold::query()->create(['tenantId' => $user->tenantId, 'orderId' => $order->id, 'cashierId' => $user->id, 'status' => 'ACTIVE', 'expiresAt' => now()->addHour()]);
+
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user)
+            ->get(route('pos.holds.drop', $hold))->assertRedirect(route('pos'));
+
+        $this->assertSame('ACTIVE', $hold->fresh()->status);
+        $this->assertSame('PENDING', $order->fresh()->status);
+        $this->assertSame(2, $product->fresh()->reservedQty);
+    }
+
+    public function test_repeated_drop_returns_to_register_without_releasing_stock_twice(): void
+    {
+        [$user, $product] = $this->shop();
+        $order = $this->pending($user, $product);
+        $this->pending($user, $product);
+        $hold = Hold::query()->create(['tenantId' => $user->tenantId, 'orderId' => $order->id, 'cashierId' => $user->id, 'status' => 'ACTIVE', 'expiresAt' => now()->addHour()]);
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user);
+
+        $this->post(route('pos.holds.drop', $hold))->assertRedirect(route('pos'));
+        $this->post(route('pos.holds.drop', $hold))->assertRedirect(route('pos'))->assertSessionHas('status', 'This hold has already been processed. The holds list has been refreshed.');
+
+        $this->assertSame('CANCELLED', $hold->fresh()->status);
+        $this->assertSame('CANCELLED', $order->fresh()->status);
+        $this->assertSame(2, $product->fresh()->reservedQty);
+        $this->assertSame(10, $product->fresh()->currentStock);
+    }
+
+    public function test_drop_still_hides_holds_belonging_to_another_business(): void
+    {
+        [$user, $product] = $this->shop();
+        $order = $this->pending($user, $product);
+        $hold = Hold::query()->create(['tenantId' => $user->tenantId, 'orderId' => $order->id, 'cashierId' => $user->id, 'status' => 'ACTIVE', 'expiresAt' => now()->addHour()]);
+        [$stranger] = $this->shop();
+
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($stranger)
+            ->post(route('pos.holds.drop', $hold))->assertNotFound();
+
+        $this->assertSame('ACTIVE', $hold->fresh()->status);
+        $this->assertSame(2, $product->fresh()->reservedQty);
     }
 
     public function test_manual_hold_completion_does_not_release_another_sales_reservation(): void

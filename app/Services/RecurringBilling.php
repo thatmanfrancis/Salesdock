@@ -6,7 +6,6 @@ use App\Models\BillingInvoice;
 use App\Models\Notification;
 use App\Models\PlatformSetting;
 use App\Models\Subscription;
-use App\Models\Tenant;
 use App\Models\User;
 use App\Support\AuthMail;
 use Illuminate\Http\Request;
@@ -23,6 +22,9 @@ use Throwable;
 class RecurringBilling
 {
     public const TERMS_VERSION = '2026-11-02.3';
+
+    /** How long the owner has to approve a renewal their bank would not charge unattended. */
+    private const APPROVAL_HOURS = 24;
 
     public function __construct(private PaymentManager $payments) {}
 
@@ -185,7 +187,8 @@ class RecurringBilling
             ->whereIn('billingMetadata->chargeState', ['STARTING', 'UNCERTAIN'])->exists();
     }
 
-    public function startCheckout(BillingInvoice $invoice, Request $request): string
+    /** Validates the optional automatic-renewal choice sent with a checkout. */
+    public function renewalRequested(BillingInvoice $invoice, Request $request): bool
     {
         $data = $request->validate(['autoRenew' => ['nullable', 'boolean']]);
         $autoRenew = (bool) ($data['autoRenew'] ?? false);
@@ -197,17 +200,86 @@ class RecurringBilling
             $request->validate(['authorizationVersion' => ['required', 'in:'.self::TERMS_VERSION]]);
         }
 
+        return $autoRenew;
+    }
+
+    public function assertPayable(BillingInvoice $invoice): void
+    {
+        $invoice->refresh();
+        if ($invoice->status !== 'PENDING' || $this->hasUncertainRenewal($invoice->tenantId)) {
+            throw new RuntimeException('A payment is already complete or an automatic renewal is awaiting confirmation. Check Billing before paying again.');
+        }
+        $metadata = $invoice->billingMetadata ?? [];
+        $subscription = Subscription::query()->where('tenantId', $invoice->tenantId)->first();
+        $adminCancellationVersion = $subscription?->recurringConsent['adminCancellationVersion'] ?? null;
+        if (isset($metadata['checkoutState']) && $adminCancellationVersion
+            && ($metadata['adminCancellationVersion'] ?? null) !== $adminCancellationVersion) {
+            throw new RuntimeException('This checkout predates an admin cancellation. Choose a plan in Billing to open a new checkout.');
+        }
+    }
+
+    public function payerEmail(BillingInvoice $invoice, Request $request): string
+    {
+        $user = $request->user();
+
+        return (string) ($user?->tenantId === $invoice->tenantId ? $user->email : $invoice->tenant?->email);
+    }
+
+    /**
+     * Records a new payment attempt, with the renewal consent it carries, before the provider is contacted.
+     *
+     * @return array<string, mixed>
+     */
+    public function beginAttempt(BillingInvoice $invoice, Request $request, bool $autoRenew, bool $transfer = false): array
+    {
+        $gateway = $this->payments->active();
+        $pricing = SubscriptionPricing::forInvoice($invoice);
+        $subscription = Subscription::query()->where('tenantId', $invoice->tenantId)->first();
+        $adminCancellationVersion = $subscription?->recurringConsent['adminCancellationVersion'] ?? null;
+        if ($subscription?->autoRenew && ($subscription->planId !== $pricing['planId'] || $subscription->billingCycle !== $invoice->billingCycle)) {
+            $this->pause($subscription, 'Automatic renewal of your previous plan is paused while you change plans. Pay by card and approve the new renewal schedule to enable it again.');
+        }
+        $metadata = array_merge($invoice->billingMetadata ?? [], [
+            'kind' => 'manual', 'cardOnly' => ! $transfer, 'cardForm' => false, 'cardStep' => null, 'provider' => $gateway->name(),
+            'adminCancellationVersion' => $adminCancellationVersion,
+            'planId' => $invoice->billingMetadata['planId'] ?? $invoice->gatewayRef,
+            'pricing' => $pricing,
+            'baseSubscription' => $subscription ? [$subscription->planId, $subscription->currentPeriodStart?->toISOString(), $subscription->currentPeriodEnd?->toISOString()] : null,
+            'checkoutState' => 'STARTING', 'attemptReference' => $gateway->attemptReference($invoice->invoiceNumber),
+            'autoRenewRequested' => $autoRenew,
+            'consent' => $autoRenew ? [
+                'version' => self::TERMS_VERSION, 'text' => self::consentText((float) $invoice->amount, $invoice->billingCycle, $pricing),
+                'pricing' => $pricing,
+                'acceptedAt' => now()->toISOString(), 'userId' => $request->user()->id,
+                'ip' => $request->ip(), 'userAgent' => mb_substr((string) $request->userAgent(), 0, 255),
+                'amount' => (string) $invoice->amount, 'currency' => 'NGN', 'cycle' => $invoice->billingCycle,
+                'provider' => $gateway->name(), 'fingerprint' => $this->fingerprint($gateway->name()),
+                'invoiceId' => $invoice->id,
+                'adminCancellationVersion' => $adminCancellationVersion,
+                'billingDay' => ($invoice->periodStart ?? now())->day,
+            ] : null,
+        ]);
+        $invoice->forceFill(['billingMetadata' => $metadata, 'gateway' => strtoupper($gateway->name())])->save();
+
+        return $metadata;
+    }
+
+    public function startCheckout(BillingInvoice $invoice, Request $request): string
+    {
+        $autoRenew = $this->renewalRequested($invoice, $request);
+
         return Cache::lock('billing-checkout-'.$invoice->id, 60)->block(3, function () use ($invoice, $request, $autoRenew): string {
-            $invoice->refresh();
-            if ($invoice->status !== 'PENDING' || $this->hasUncertainRenewal($invoice->tenantId)) {
-                throw new RuntimeException('A payment is already complete or an automatic renewal is awaiting confirmation. Check Billing before paying again.');
-            }
+            $this->assertPayable($invoice);
             $metadata = $invoice->billingMetadata ?? [];
-            $currentSubscription = Subscription::query()->where('tenantId', $invoice->tenantId)->first();
-            $adminCancellationVersion = $currentSubscription?->recurringConsent['adminCancellationVersion'] ?? null;
-            if (isset($metadata['checkoutState']) && $adminCancellationVersion
-                && ($metadata['adminCancellationVersion'] ?? null) !== $adminCancellationVersion) {
-                throw new RuntimeException('This checkout predates an admin cancellation. Choose a plan in Billing to open a new checkout.');
+            if ($metadata['cardForm'] ?? false) {
+                app(CardCheckout::class)->releasePrevious($invoice);
+                $this->assertPayable($invoice);
+                $metadata = $invoice->billingMetadata ?? [];
+            }
+            if (($metadata['checkoutState'] ?? '') === TransferCheckout::STATE) {
+                app(TransferCheckout::class)->release($invoice);
+                $this->assertPayable($invoice);
+                $metadata = $invoice->billingMetadata ?? [];
             }
             if (($metadata['checkoutState'] ?? '') === 'READY' && ! empty($metadata['checkoutUrl'])) {
                 return $metadata['checkoutUrl'];
@@ -216,38 +288,11 @@ class RecurringBilling
                 throw new RuntimeException('This checkout is awaiting confirmation. Do not pay again until its status has been checked.');
             }
             $gateway = $this->payments->active();
-            $pricing = SubscriptionPricing::forInvoice($invoice);
-            $subscription = Subscription::query()->where('tenantId', $invoice->tenantId)->first();
-            if ($subscription?->autoRenew && ($subscription->planId !== $pricing['planId'] || $subscription->billingCycle !== $invoice->billingCycle)) {
-                $this->pause($subscription, 'Automatic renewal of your previous plan is paused while you change plans. Complete the new card checkout and approve its renewal schedule to enable it again.');
-            }
-            $tenant = Tenant::query()->findOrFail($invoice->tenantId);
-            $email = $request->user()?->tenantId === $tenant->id ? $request->user()->email : $tenant->email;
-            $metadata = array_merge($metadata, [
-                'kind' => 'manual', 'cardOnly' => true, 'provider' => $gateway->name(),
-                'adminCancellationVersion' => $adminCancellationVersion,
-                'planId' => $metadata['planId'] ?? $invoice->gatewayRef,
-                'pricing' => $pricing,
-                'baseSubscription' => $subscription ? [$subscription->planId, $subscription->currentPeriodStart?->toISOString(), $subscription->currentPeriodEnd?->toISOString()] : null,
-                'checkoutState' => 'STARTING', 'attemptReference' => $gateway->attemptReference($invoice->invoiceNumber),
-                'autoRenewRequested' => $autoRenew,
-                'consent' => $autoRenew ? [
-                    'version' => self::TERMS_VERSION, 'text' => self::consentText((float) $invoice->amount, $invoice->billingCycle, $pricing),
-                    'pricing' => $pricing,
-                    'acceptedAt' => now()->toISOString(), 'userId' => $request->user()->id,
-                    'ip' => $request->ip(), 'userAgent' => mb_substr((string) $request->userAgent(), 0, 255),
-                    'amount' => (string) $invoice->amount, 'currency' => 'NGN', 'cycle' => $invoice->billingCycle,
-                    'provider' => $gateway->name(), 'fingerprint' => $this->fingerprint($gateway->name()),
-                    'invoiceId' => $invoice->id,
-                    'adminCancellationVersion' => $adminCancellationVersion,
-                    'billingDay' => ($invoice->periodStart ?? now())->day,
-                ] : null,
-            ]);
-            $invoice->forceFill(['billingMetadata' => $metadata, 'gateway' => strtoupper($gateway->name())])->save();
+            $metadata = $this->beginAttempt($invoice, $request, $autoRenew);
             try {
                 $link = $gateway->checkoutLink([
                     'reference' => $invoice->invoiceNumber, 'attemptReference' => $metadata['attemptReference'],
-                    'amount' => (float) $invoice->amount, 'email' => (string) $email, 'name' => $tenant->name,
+                    'amount' => (float) $invoice->amount, 'email' => $this->payerEmail($invoice, $request), 'name' => (string) $invoice->tenant?->name,
                     'redirect' => route('billing.verify', ['ref' => $invoice->invoiceNumber]),
                     'title' => 'SalesDock', 'description' => 'Software subscription '.$invoice->invoiceNumber, 'cardOnly' => true,
                 ]);
@@ -384,19 +429,34 @@ class RecurringBilling
 
                 return;
             }
+            $refused = false;
             try {
-                $this->payments->driver($subscription->recurringProvider)->chargeAuthorization([
+                $approval = $this->payments->driver($subscription->recurringProvider)->chargeAuthorization([
                     'reference' => $invoice->invoiceNumber, 'amount' => (float) $invoice->amount,
                     'email' => $authorization['email'], 'token' => $authorization['token'],
+                    'redirect' => route('billing.verify', ['ref' => $invoice->invoiceNumber]),
                 ]);
+                if ($approval) {
+                    $invoice->forceFill(['billingMetadata' => array_merge($invoice->billingMetadata ?? [], ['approvalUrl' => $approval, 'approvalRequestedAt' => now()->toISOString()])])->save();
+                }
             } catch (Throwable $exception) {
+                $refused = $exception->getCode() >= 400 && $exception->getCode() < 500 && ! in_array($exception->getCode(), [408, 409, 429], true);
                 Log::warning('Automatic renewal submission requires reconciliation', ['invoice' => $invoice->id, 'provider' => $subscription->recurringProvider, 'status' => $exception->getCode()]);
             }
-            $this->reconcile($invoice);
+            $this->reconcile($invoice, $refused);
         });
     }
 
-    public function reconcile(BillingInvoice $invoice): void
+    /** The bank page where the owner still has to approve a renewal, if there is one. */
+    public function renewalApprovalUrl(string $tenantId): ?string
+    {
+        return BillingInvoice::query()->where('tenantId', $tenantId)->where('status', 'PENDING')
+            ->where('billingMetadata->kind', 'automatic')->whereIn('billingMetadata->chargeState', ['STARTING', 'UNCERTAIN'])
+            ->whereNotNull('billingMetadata->approvalUrl')->latest('createdAt')->first()?->billingMetadata['approvalUrl'] ?? null;
+    }
+
+    /** @param bool $refused The provider rejected the charge request, so a missing transaction means no charge exists. */
+    public function reconcile(BillingInvoice $invoice, bool $refused = false): void
     {
         $invoice->refresh();
         if ($invoice->status === 'PAID') {
@@ -411,16 +471,20 @@ class RecurringBilling
                     return;
                 }
             } elseif (in_array(strtolower($payment['status'] ?? ''), ['failed', 'abandoned', 'cancelled', 'canceled'], true)) {
-                $invoice->forceFill(['status' => 'FAILED', 'failedAt' => now(), 'failureReason' => 'Automatic card renewal failed',
-                    'billingMetadata' => array_merge($metadata, ['chargeState' => 'FAILED'])])->save();
-                $subscription = Subscription::query()->where('tenantId', $invoice->tenantId)->first();
-                if ($subscription) {
-                    $this->pause($subscription, 'Your automatic renewal failed. No further automatic attempts will be made. Renew manually in Billing.');
-                }
+                $this->failRenewal($invoice, 'Automatic card renewal failed', 'Your automatic renewal failed. No further automatic attempts will be made. Renew manually in Billing.');
+
+                return;
+            } elseif (isset($metadata['approvalUrl']) && Carbon::parse($metadata['approvalRequestedAt'])->addHours(self::APPROVAL_HOURS)->isPast()) {
+                $this->failRenewal($invoice, 'Renewal was not approved with the bank', 'Your renewal was not approved with your bank in time, so automatic renewal is paused. Renew manually in Billing.');
 
                 return;
             }
         } catch (Throwable $exception) {
+            if ($refused && in_array($exception->getCode(), [400, 404], true)) {
+                $this->failRenewal($invoice, 'Automatic card renewal was refused', 'Your automatic renewal could not be charged and is paused. You were not charged. Renew manually in Billing.');
+
+                return;
+            }
             Log::warning('Automatic renewal verification pending', ['invoice' => $invoice->id, 'status' => $exception->getCode()]);
         }
         $invoice->refresh();
@@ -429,8 +493,20 @@ class RecurringBilling
             $invoice->forceFill(['billingMetadata' => array_merge($invoice->billingMetadata ?? [], ['chargeState' => 'UNCERTAIN'])])->save();
             $subscription = Subscription::query()->where('tenantId', $invoice->tenantId)->first();
             if (! $alreadyUncertain && $subscription) {
-                $this->notice($subscription, 'RENEWAL_CONFIRMATION_PENDING', 'An automatic renewal is awaiting provider confirmation. Do not pay again until it is confirmed. Contact support if this remains pending.');
+                isset($metadata['approvalUrl'])
+                    ? $this->notice($subscription, 'RENEWAL_APPROVAL_NEEDED', 'Your bank needs you to approve your SalesDock renewal. Open Billing and select Approve renewal within '.self::APPROVAL_HOURS.' hours.')
+                    : $this->notice($subscription, 'RENEWAL_CONFIRMATION_PENDING', 'An automatic renewal is awaiting provider confirmation. Do not pay again until it is confirmed. Contact support if this remains pending.');
             }
+        }
+    }
+
+    private function failRenewal(BillingInvoice $invoice, string $reason, string $notice): void
+    {
+        $invoice->forceFill(['status' => 'FAILED', 'failedAt' => now(), 'failureReason' => $reason,
+            'billingMetadata' => array_merge($invoice->billingMetadata ?? [], ['chargeState' => 'FAILED'])])->save();
+        $subscription = Subscription::query()->where('tenantId', $invoice->tenantId)->first();
+        if ($subscription) {
+            $this->pause($subscription, $notice);
         }
     }
 
@@ -488,7 +564,7 @@ class RecurringBilling
 
     private function notice(Subscription $subscription, string $type, string $message): void
     {
-        Notification::query()->create(['tenantId' => $subscription->tenantId, 'type' => 'SYSTEM', 'title' => Str::headline($type), 'message' => mb_substr($message, 0, 255), 'entityId' => $subscription->id, 'createdAt' => now()]);
+        Notification::query()->create(['tenantId' => $subscription->tenantId, 'type' => 'SYSTEM', 'title' => Str::headline(strtolower($type)), 'message' => mb_substr($message, 0, 255), 'entityId' => $subscription->id, 'createdAt' => now()]);
         $owner = User::query()->where('tenantId', $subscription->tenantId)->whereHas('role', fn ($query) => $query->where('name', 'Owner'))->first();
         if ($owner) {
             DB::afterCommit(fn () => AuthMail::send($owner->email, $owner->name, 'SalesDock subscription update', ['heading' => 'Subscription update',

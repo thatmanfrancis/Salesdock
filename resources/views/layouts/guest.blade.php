@@ -14,10 +14,18 @@
             input, select, textarea { font-size: 16px !important; }
         }
     </style>
+    @stack('head')
 </head>
 <body class="min-h-screen bg-white font-sans text-gray-900 antialiased">
     @yield('content')
     @include('auth.behaviors')
-    @include('partials.support-widgets')
+    @if (request()->query('token'))
+        {{-- The address holds a secret token: skip the chat widgets, which read it, and keep it out of the next page's referrer. --}}
+        <script>
+            document.querySelectorAll('a').forEach((link) => link.relList.add('noreferrer'));
+        </script>
+    @else
+        @include('partials.support-widgets')
+    @endif
 </body>
 </html>

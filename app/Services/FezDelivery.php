@@ -30,6 +30,18 @@ class FezDelivery
         ];
     }
 
+    /** Fez lists the capital territory as "FCT"; SalesDock shows customers "FCT - Abuja". */
+    public static function providerState(?string $state): string
+    {
+        return $state === 'FCT - Abuja' ? 'FCT' : (string) $state;
+    }
+
+    /** Fez documents order weight as a whole number, so part kilograms round up for both quote and booking. */
+    public static function providerWeight(float $weightKg): int
+    {
+        return max(1, (int) ceil(round($weightKg, 2)));
+    }
+
     public function enabled(): bool
     {
         return (bool) PlatformSetting::delivery()['enabled'];
@@ -43,7 +55,7 @@ class FezDelivery
 
         $account = DeliveryAccount::query()->where('tenantId', $tenantId)->first();
 
-        return $account?->connected() ? $account : null;
+        return $account?->readyForCheckout() ? $account : null;
     }
 
     public function baseUrl(DeliveryAccount $account): string
@@ -73,15 +85,21 @@ class FezDelivery
             return ['authToken' => $account->authToken];
         }
 
-        $response = Http::timeout(25)->acceptJson()->asJson()->post($this->baseUrl($account).'/user/authenticate', [
+        $response = Http::connectTimeout(5)->timeout(25)->acceptJson()->asJson()->post($this->baseUrl($account).'/user/authenticate', [
             'user_id' => $account->userId,
             'password' => $account->password,
         ]);
 
         if (! $response->successful()) {
             $message = $this->message($response->json(), 'Fez authentication failed. Check the Fez user ID and password.');
-            $account->forceFill(['status' => 'ERROR', 'lastError' => $message, 'lastTestedAt' => now()])->save();
-            throw new RuntimeException($message);
+            // A Fez outage is not a bad login, so it must not take the shop's delivery option offline.
+            $rejected = $response->clientError() && ! in_array($response->status(), [408, 429], true);
+            $account->forceFill([
+                'status' => $rejected ? 'ERROR' : $account->status,
+                'lastError' => $message,
+                'lastTestedAt' => now(),
+            ])->save();
+            throw new RuntimeException($message, $response->status());
         }
 
         $data = (array) $response->json();
@@ -91,7 +109,7 @@ class FezDelivery
         $token = (string) ($auth['authToken'] ?? $auth['token'] ?? '');
 
         if ($token === '') {
-            throw new RuntimeException('Fez authenticated but did not return an access token.');
+            throw new RuntimeException('Fez authenticated but did not return an access token.', 422);
         }
 
         $secret = (string) ($org['secret-key'] ?? $org['secretKey'] ?? $org['secret_key'] ?? $account->secretKey ?? '');
@@ -118,9 +136,9 @@ class FezDelivery
     public function quote(DeliveryAccount $account, string $destinationState, ?string $pickupState, float $weightKg): array
     {
         $data = $this->request($account, 'POST', '/order/cost', [
-            'state' => $destinationState,
-            'pickUpState' => $pickupState ?: $account->pickupState,
-            'weight' => max(0.1, $weightKg),
+            'state' => self::providerState($destinationState),
+            'pickUpState' => self::providerState($pickupState ?: $account->pickupState),
+            'weight' => self::providerWeight($weightKg),
         ]);
         $body = (array) ($data['data'] ?? $data);
         $cost = $this->money($body['cost'] ?? null);
@@ -152,16 +170,18 @@ class FezDelivery
 
         $payload = [[
             'recipientAddress' => (string) ($recipient['address'] ?? ''),
-            'recipientState' => (string) ($recipient['state'] ?? ''),
+            'recipientState' => self::providerState($recipient['state'] ?? ''),
             'recipientName' => (string) ($recipient['name'] ?? ''),
             'recipientPhone' => (string) ($recipient['phone'] ?? ''),
             'recipientEmail' => (string) ($recipient['email'] ?? ''),
             'recipientAlternatePhone' => (string) ($recipient['alternatePhone'] ?? ''),
             'uniqueID' => $delivery->reference,
             'BatchID' => $delivery->reference,
+            // Fez looks orders up by waybill number, which is how an interrupted booking is recovered.
+            'waybillNumber' => $delivery->reference,
             'valueOfItem' => (float) ($order?->totalAmount ?? $delivery->quotedFee),
-            'weight' => max(0.1, (float) $delivery->weightKg),
-            'pickUpState' => (string) ($pickup['state'] ?? $account->pickupState ?? ''),
+            'weight' => self::providerWeight((float) $delivery->weightKg),
+            'pickUpState' => self::providerState($pickup['state'] ?? $account->pickupState ?? ''),
             'pickUpAddress' => (string) ($pickup['address'] ?? $account->pickupAddress ?? ''),
             'itemDescription' => $description,
             'additionalDetails' => (string) ($recipient['notes'] ?? ''),
@@ -195,6 +215,52 @@ class FezDelivery
         return $this->request($account, 'GET', '/orders/'.rawurlencode($providerOrderNo));
     }
 
+    /** @return array<string, mixed> */
+    public function findOrderByReference(DeliveryAccount $account, string $reference): array
+    {
+        return $this->request($account, 'GET', '/orders/search/'.rawurlencode($reference));
+    }
+
+    public function registerWebhook(DeliveryAccount $account, string $url): void
+    {
+        if (! filter_var($url, FILTER_VALIDATE_URL) || parse_url($url, PHP_URL_SCHEME) !== 'https') {
+            throw new RuntimeException('Webhook registration requires a public HTTPS SalesDock address.');
+        }
+        $result = $this->request($account, 'POST', '/webhooks/store', ['webhook' => $url]);
+        $body = (array) ($result['data'] ?? []);
+        $registered = ($body['webhook'] ?? null) === $url && ! array_key_exists('webhooks', $body);
+        foreach ($body['webhooks'] ?? [] as $webhook) {
+            $registered = $registered || (($webhook['url'] ?? null) === $url && (bool) ($webhook['is_active'] ?? false));
+        }
+        if (! $registered) {
+            throw new RuntimeException('Fez did not confirm registration of this callback. Check the Fez developer settings before retrying.');
+        }
+    }
+
+    /** @param array<string, mixed> $response
+     * @return array<string, mixed>
+     */
+    public function orderDetails(array $response, string $providerOrderNo): array
+    {
+        if (array_key_exists('orderDetails', $response)) {
+            foreach ((array) $response['orderDetails'] as $row) {
+                if (is_array($row) && ($row['orderNo'] ?? null) === $providerOrderNo) {
+                    return $row;
+                }
+            }
+            throw new RuntimeException('Fez returned details for a different delivery.');
+        }
+        $body = (array) ($response['data'] ?? $response);
+        if (isset($body['orderNo']) && $body['orderNo'] !== $providerOrderNo) {
+            throw new RuntimeException('Fez returned details for a different delivery.');
+        }
+        if (! isset($body['orderStatus']) && ! isset($body['paymentStatus'])) {
+            throw new RuntimeException('Fez did not return delivery status details.');
+        }
+
+        return $body;
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -219,15 +285,16 @@ class FezDelivery
         $status = strtolower(trim((string) $providerStatus));
         $payment = strtolower(trim((string) $paymentStatus));
 
-        if ($payment === 'unpaid' || $status === 'pending payment' || str_contains($status, 'pending payment')) {
+        if ($status === 'pending payment' || ($payment === 'unpaid' && in_array($status, ['', 'booked', 'pending', 'pending pick-up', 'pending pickup'], true))) {
             return 'AWAITING_FEZ_PAYMENT';
         }
 
         return match (true) {
             $status === '' => 'BOOKED',
-            str_contains($status, 'delivered') => 'DELIVERED',
+            $status === 'delivered' => 'DELIVERED',
             str_contains($status, 'cancel') => 'CANCELLED',
             str_contains($status, 'return') => 'RETURNED',
+            str_contains($status, 'fail') || str_contains($status, 'reject') || str_contains($status, 'not delivered') || str_contains($status, 'undelivered') => 'NEEDS_ATTENTION',
             str_contains($status, 'picked') => 'PICKED_UP',
             str_contains($status, 'dispatch') || str_contains($status, 'transit') || str_contains($status, 'out for delivery') => 'IN_TRANSIT',
             str_contains($status, 'drop') || str_contains($status, 'pick-up') || str_contains($status, 'pickup') || str_contains($status, 'pending') => 'PENDING_PICKUP',
@@ -238,25 +305,14 @@ class FezDelivery
     public function webhookSignatureValid(DeliveryAccount $account, string $orderNumber, string $status, string $timestamp, string $signature): bool
     {
         $secret = trim((string) $account->secretKey);
-        if ($secret === '' || $signature === '') {
+        if ($secret === '' || ! preg_match('/^[a-f0-9]{64}$/i', $signature) || ! ctype_digit($timestamp)
+            || strlen($timestamp) > 11 || abs(now()->timestamp - (int) $timestamp) > 300) {
             return false;
         }
 
         $message = $orderNumber.$status.$timestamp;
-        $candidates = [
-            hash_hmac('sha256', $message, $secret),
-            hash('sha256', $secret.$message),
-            hash('sha256', $message.$secret),
-            hash('sha256', $message),
-        ];
 
-        foreach ($candidates as $candidate) {
-            if (hash_equals(strtolower($candidate), strtolower($signature))) {
-                return true;
-            }
-        }
-
-        return false;
+        return hash_equals(hash_hmac('sha256', $message, $secret), strtolower($signature));
     }
 
     /**
@@ -268,7 +324,7 @@ class FezDelivery
         $this->authenticate($account);
         $account->refresh();
 
-        $request = Http::timeout(30)->acceptJson()->withHeaders([
+        $request = Http::connectTimeout(5)->timeout(30)->acceptJson()->withHeaders([
             'Authorization' => 'Bearer '.$account->authToken,
             'secret-key' => (string) $account->secretKey,
         ]);
@@ -285,7 +341,11 @@ class FezDelivery
         }
 
         if (! $response->successful()) {
-            throw new RuntimeException($this->message($response->json(), 'Fez request failed ('.$response->status().').'));
+            throw new RuntimeException($this->message($response->json(), 'Fez request failed ('.$response->status().').'), $response->status());
+        }
+
+        if (strtolower((string) ($response->json('status') ?? '')) === 'error') {
+            throw new RuntimeException($this->message($response->json(), 'Fez rejected the request.'), 422);
         }
 
         return (array) $response->json();

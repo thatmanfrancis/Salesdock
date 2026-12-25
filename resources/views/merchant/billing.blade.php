@@ -95,6 +95,9 @@
         @if ($subscription)
             <section class="card">
                 <h2>Automatic renewal</h2>
+                @if ($renewalApprovalUrl ?? null)
+                    <p><strong>Your bank needs you to approve this renewal.</strong> <a href="{{ $renewalApprovalUrl }}" rel="noopener">Approve renewal</a></p>
+                @endif
                 @if ($subscription->autoRenew)
                     <p>Enabled: ₦{{ number_format((float) $subscription->recurringAmount, 2) }} {{ strtolower($cycles[$subscription->billingCycle] ?? $subscription->billingCycle) }} through {{ ucfirst($subscription->recurringProvider) }}. Next payment: {{ $subscription->currentPeriodEnd?->timezone('Africa/Lagos')->format('d M Y') }}.</p>
                     <p>{{ $subscription->recurringConsent['card']['brand'] ?? 'Card' }} ending {{ $subscription->recurringConsent['card']['last4'] ?? '—' }}. Only a discount expiry disclosed in your authorisation can change the amount automatically.</p>
@@ -165,7 +168,7 @@
                         <p><a href="{{ route('billing.authorization', $subscription->recurringConsent['invoiceId']) }}">View or print your card authorisation record</a></p>
                     @endif
                 @endif
-                <p>New software subscription payments are card-only. Previously accepted transfer payments remain valid for their paid period. Automatic renewal is a separate choice.</p>
+                <p>Only card payments can renew automatically. If you pay by bank transfer, you pay again when each period ends.</p>
                 <p><a href="{{ route('recurring.terms') }}">Recurring card payment terms</a></p>
             </section>
         @endif

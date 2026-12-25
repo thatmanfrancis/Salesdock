@@ -45,8 +45,18 @@ interface PaymentGateway
      */
     public function checkoutLink(array $payment): string;
 
-    /** @param array{reference: string, amount: float, email: string, token: string} $payment */
-    public function chargeAuthorization(array $payment): void;
+    /**
+     * @param  array{reference: string, amount: float, email: string, name: string, subaccountId?: ?string, expiresAt: string}  $payment
+     * @return array{accountNumber: string, bankName: string, accountName: string, expiresAt: ?string}
+     */
+    public function transferAccount(array $payment): array;
+
+    /**
+     * Charges a saved card. Returns the bank's approval page when the card owner has to approve this charge.
+     *
+     * @param  array{reference: string, amount: float, email: string, token: string, redirect: string}  $payment
+     */
+    public function chargeAuthorization(array $payment): ?string;
 
     /**
      * Normalized payment: id, tx_ref, amount (NGN), currency, status, created_at, gateway.

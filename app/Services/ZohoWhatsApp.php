@@ -11,7 +11,8 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Outbound WhatsApp via Zoho SalesIQ proactive templates (OTP, restock, purchase orders).
+ * Outbound WhatsApp for low-stock alerts and purchase orders. Zoho CPaaS is used when it is enabled;
+ * otherwise the direct Meta connection or the older Zoho SalesIQ templates are used.
  */
 class ZohoWhatsApp
 {
@@ -47,6 +48,11 @@ class ZohoWhatsApp
      */
     public function sendRestockAlert(string $phone, array $placeholders, ?string $name = null): bool
     {
+        $cpaas = app(ZohoCpaas::class);
+        if ($cpaas->enabled()) {
+            return $cpaas->sendTemplate($phone, PlatformSetting::zohoCpaas()['restock_template'], $placeholders, $placeholders['order_ref'] ?? null);
+        }
+
         if (config('services.meta_whatsapp.enabled')) {
             return app(MetaWhatsApp::class)->sendTemplate($phone, (string) config('services.meta_whatsapp.restock_template'), $placeholders);
         }
@@ -64,12 +70,16 @@ class ZohoWhatsApp
      */
     public function sendPurchaseOrder(string $phone, array $placeholders, ?string $name = null): bool
     {
+        $cpaas = app(ZohoCpaas::class);
+        if ($cpaas->enabled()) {
+            return $cpaas->sendTemplate($phone, PlatformSetting::zohoCpaas()['purchase_order_template'], $placeholders, $placeholders['order_ref'] ?? null);
+        }
+
         if (config('services.meta_whatsapp.enabled')) {
             return app(MetaWhatsApp::class)->sendTemplate($phone, (string) config('services.meta_whatsapp.purchase_order_template'), $placeholders);
         }
 
-        $templateId = PlatformSetting::zohoWhatsApp()['purchase_order_template_id']
-            ?: PlatformSetting::zohoWhatsApp()['restock_template_id'];
+        $templateId = PlatformSetting::zohoWhatsApp()['purchase_order_template_id'];
         if ($templateId === '') {
             return false;
         }

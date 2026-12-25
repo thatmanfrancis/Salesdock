@@ -23,7 +23,11 @@ class DeliveryBooking
      */
     public function createForOrder(Order $order, DeliveryAccount $account, array $recipient, array $pickup, float $quotedFee, float $weightKg): Delivery
     {
-        return Delivery::query()->updateOrCreate(
+        if ($account->tenantId !== $order->tenantId) {
+            throw new RuntimeException('The Fez account does not belong to this business.');
+        }
+
+        return Delivery::query()->firstOrCreate(
             ['orderId' => $order->id],
             [
                 'tenantId' => $order->tenantId,
@@ -59,90 +63,141 @@ class DeliveryBooking
 
     public function book(Delivery $delivery): Delivery
     {
-        return DB::transaction(function () use ($delivery): Delivery {
+        $create = false;
+        $delivery = DB::transaction(function () use ($delivery, &$create): Delivery {
             $delivery = Delivery::query()->whereKey($delivery->id)->lockForUpdate()->firstOrFail();
-
-            if ($delivery->providerOrderNo && ! in_array($delivery->status, ['BOOKING_FAILED', 'NOT_BOOKED'], true)) {
-                return $this->refresh($delivery);
+            if ($delivery->providerOrderNo || in_array($delivery->status, ['DELIVERED', 'RETURNED', 'CANCELLED'], true)) {
+                return $delivery;
+            }
+            if ($delivery->order?->status !== 'COMPLETED') {
+                throw new RuntimeException('Confirm customer payment before booking delivery.');
+            }
+            if (! in_array($delivery->status, ['BOOKING', 'BOOKING_UNCERTAIN'], true)) {
+                $create = true;
+                $delivery->forceFill(['status' => 'BOOKING_UNCERTAIN', 'lastError' => 'Awaiting confirmation from Fez.'])->save();
             }
 
-            try {
-                $account = $this->account($delivery);
-                $delivery->forceFill(['status' => 'BOOKING', 'lastError' => null])->save();
+            return $delivery;
+        });
+        if (in_array($delivery->status, ['DELIVERED', 'RETURNED', 'CANCELLED'], true)) {
+            return $delivery;
+        }
+        if ($delivery->providerOrderNo) {
+            return $this->refresh($delivery);
+        }
+
+        try {
+            $account = $this->account($delivery);
+            if ($create) {
                 $created = $this->fez->createOrder($account, $delivery);
                 if (! $created['orderNo']) {
                     throw new RuntimeException('Fez accepted the request but did not return an order number. SalesDock marked it uncertain so it is not booked twice.');
                 }
+            } else {
+                $result = $this->fez->findOrderByReference($account, $delivery->reference);
+                $body = (array) ($result['data'] ?? []);
+                if (($body['waybillNumber'] ?? null) !== $delivery->reference || empty($body['orderNumber'])) {
+                    throw new RuntimeException('Fez has not confirmed the previous booking. Check Fez before creating another delivery.');
+                }
+                $created = ['orderNo' => (string) $body['orderNumber'], 'raw' => $result];
+            }
 
+            DB::transaction(function () use ($delivery, $created): void {
+                $delivery = Delivery::query()->lockForUpdate()->findOrFail($delivery->id);
+                if ($delivery->providerOrderNo && $delivery->providerOrderNo !== $created['orderNo']) {
+                    throw new RuntimeException('Conflicting Fez booking references require review.');
+                }
                 $delivery->forceFill([
                     'providerOrderNo' => $created['orderNo'],
-                    'status' => 'BOOKED',
-                    'bookedAt' => now(),
+                    'status' => $delivery->providerOrderNo ? $delivery->status : 'BOOKED',
+                    'bookedAt' => $delivery->bookedAt ?? now(),
                     'providerPayload' => $created['raw'],
                 ])->save();
                 $this->event($delivery, 'BOOKED', 'Fez delivery created.', $created['raw']);
+            });
 
-                return $this->refresh($delivery);
-            } catch (\Throwable $e) {
-                $uncertain = $delivery->providerOrderNo || str_contains(strtolower($e->getMessage()), 'did not return an order number');
-                $status = $uncertain ? 'BOOKING_UNCERTAIN' : 'BOOKING_FAILED';
-                $delivery->forceFill(['status' => $status, 'lastError' => $e->getMessage()])->save();
-                $this->event($delivery, $status, $e->getMessage());
-                $this->notifyMerchant($delivery, $status === 'BOOKING_UNCERTAIN'
-                    ? 'Fez booking needs confirmation'
-                    : 'Fez delivery booking failed', $status === 'BOOKING_UNCERTAIN'
-                    ? 'SalesDock could not confirm the Fez booking for order '.$delivery->reference.'. Check Fez before retrying so the delivery is not duplicated.'
-                    : 'Fez could not book delivery for order '.$delivery->reference.': '.$e->getMessage().' If Fez says the wallet needs funds, top up in the Fez app/portal, then retry here.');
-                Log::warning('Fez booking failed', ['delivery' => $delivery->id, 'status' => $status, 'error' => $e->getMessage()]);
-
-                return $delivery->refresh();
+            return $this->refresh($delivery->refresh());
+        } catch (\Throwable $e) {
+            $uncertain = ! $create || ! in_array($e->getCode(), [400, 401, 403, 404, 422], true);
+            $status = $uncertain ? 'BOOKING_UNCERTAIN' : 'BOOKING_FAILED';
+            $delivery->refresh();
+            if ($delivery->providerOrderNo || in_array($delivery->status, ['CANCELLED', 'DELIVERED', 'RETURNED'], true)) {
+                return $delivery;
             }
-        });
+            $delivery->forceFill(['status' => $status, 'lastError' => $e->getMessage()])->save();
+            $this->event($delivery, $status, $e->getMessage());
+            $this->notifyMerchant($delivery, $status === 'BOOKING_UNCERTAIN'
+                ? 'Fez booking needs confirmation'
+                : 'Fez delivery booking failed', $status === 'BOOKING_UNCERTAIN'
+                ? 'SalesDock could not confirm the Fez booking for order '.$delivery->reference.'. Check Fez before retrying so the delivery is not duplicated.'
+                : 'Fez could not book delivery for order '.$delivery->reference.': '.$e->getMessage().' If Fez says the wallet needs funds, top up in the Fez app/portal, then retry here.');
+            Log::warning('Fez booking failed', ['delivery' => $delivery->id, 'status' => $status, 'error' => $e->getMessage()]);
+
+            return $delivery->refresh();
+        }
     }
 
     public function refresh(Delivery $delivery): Delivery
     {
         if (! $delivery->providerOrderNo) {
+            if (in_array($delivery->status, ['BOOKING', 'BOOKING_UNCERTAIN'], true)) {
+                return $this->book($delivery);
+            }
+
             return $delivery;
         }
 
         $account = $this->account($delivery);
 
         try {
+            $previousStatus = $delivery->status;
             $detail = $this->fez->getOrder($account, $delivery->providerOrderNo);
-            $body = (array) ($detail['data'] ?? $detail);
-            $providerStatus = (string) ($body['orderStatus'] ?? $body['status'] ?? $delivery->providerStatus ?? '');
-            $paymentStatus = (string) ($body['paymentStatus'] ?? $delivery->paymentStatus ?? '');
-            $status = $this->fez->normalizeStatus($providerStatus, $paymentStatus);
-            $history = $body['history'] ?? $body['trackingHistory'] ?? $delivery->trackingHistory;
+            $body = $this->fez->orderDetails($detail, $delivery->providerOrderNo);
+            $delivery = DB::transaction(function () use ($delivery, $body, $detail, &$previousStatus): Delivery {
+                $delivery = Delivery::query()->lockForUpdate()->findOrFail($delivery->id);
+                $previousStatus = $delivery->status;
+                $providerStatus = (string) ($body['orderStatus'] ?? $body['status'] ?? $delivery->providerStatus ?? '');
+                $paymentStatus = (string) ($body['paymentStatus'] ?? $delivery->paymentStatus ?? '');
+                $status = $this->fez->normalizeStatus($providerStatus, $paymentStatus);
+                $status = $this->progressStatus($delivery->status, $status);
+                $history = $body['history'] ?? $body['trackingHistory'] ?? $delivery->trackingHistory;
 
-            $delivery->forceFill([
-                'providerStatus' => $providerStatus ?: $delivery->providerStatus,
-                'paymentStatus' => $paymentStatus ?: $delivery->paymentStatus,
-                'status' => $status,
-                'actualFee' => is_numeric($body['cost'] ?? null) ? (float) $body['cost'] : $delivery->actualFee,
-                'providerPayload' => $detail,
-                'trackingHistory' => is_array($history) ? $history : $delivery->trackingHistory,
-                'proofOfDelivery' => (string) ($body['proofOfDelivery'] ?? $delivery->proofOfDelivery ?? '') ?: $delivery->proofOfDelivery,
-                'deliveredAt' => $status === 'DELIVERED' ? ($delivery->deliveredAt ?? now()) : $delivery->deliveredAt,
-                'lastError' => $status === 'AWAITING_FEZ_PAYMENT' ? 'Fez is waiting for payment from the merchant Fez wallet. Top up in Fez, then refresh/retry here.' : null,
-            ])->save();
+                $delivery->forceFill([
+                    'providerStatus' => $status === $this->fez->normalizeStatus($providerStatus, $paymentStatus) ? ($providerStatus ?: $delivery->providerStatus) : $delivery->providerStatus,
+                    'paymentStatus' => $paymentStatus ?: $delivery->paymentStatus,
+                    'status' => $status,
+                    'actualFee' => is_numeric($body['cost'] ?? null) ? (float) $body['cost'] : $delivery->actualFee,
+                    'providerPayload' => $detail,
+                    'trackingHistory' => is_array($history) ? $history : $delivery->trackingHistory,
+                    'proofOfDelivery' => (string) ($body['proofOfDelivery'] ?? $body['recievedBySignature'] ?? $delivery->proofOfDelivery ?? '') ?: $delivery->proofOfDelivery,
+                    'deliveredAt' => $status === 'DELIVERED' ? ($delivery->deliveredAt ?? now()) : $delivery->deliveredAt,
+                    'lastError' => $status === 'AWAITING_FEZ_PAYMENT' ? 'Fez is waiting for payment from the merchant Fez wallet. Top up in Fez, then refresh/retry here.' : null,
+                ])->save();
 
-            $this->event($delivery, $status, $providerStatus ?: 'Fez status refreshed.', $detail);
+                $this->event($delivery, $status, $providerStatus ?: 'Fez status refreshed.', $detail);
 
-            if ($status === 'AWAITING_FEZ_PAYMENT') {
+                return $delivery;
+            });
+
+            if ($delivery->status === 'AWAITING_FEZ_PAYMENT') {
                 $this->notifyMerchant($delivery, 'Fez wallet needs funds', 'Fez created delivery '.$delivery->providerOrderNo.' but it is waiting for wallet payment. Top up in the Fez app or Business Portal, then use Refresh on this order.');
             }
+
+            $this->notifyIfNewProblem($delivery, $previousStatus);
 
             // Also pull the public tracking timeline when available; order detail is authoritative for payment state.
             try {
                 $track = $this->fez->track($account, $delivery->providerOrderNo);
                 $trackBody = (array) ($track['data'] ?? $track);
+                if (isset($trackBody['order']['orderNo']) && $trackBody['order']['orderNo'] !== $delivery->providerOrderNo) {
+                    throw new RuntimeException('Fez returned tracking for another delivery.');
+                }
                 if (! empty($trackBody['history']) && is_array($trackBody['history'])) {
                     $delivery->forceFill(['trackingHistory' => $trackBody['history']])->save();
                 }
-                if (! empty($trackBody['proofOfDelivery'])) {
-                    $delivery->forceFill(['proofOfDelivery' => (string) $trackBody['proofOfDelivery']])->save();
+                $proof = $trackBody['order']['proofOfDelivery'] ?? $trackBody['proofOfDelivery'] ?? null;
+                if (is_string($proof) && $proof !== '') {
+                    $delivery->forceFill(['proofOfDelivery' => $proof])->save();
                 }
             } catch (\Throwable) {
                 // Tracking endpoint variations should not hide the order-detail result.
@@ -158,13 +213,16 @@ class DeliveryBooking
     public function cancel(Delivery $delivery, string $reason): Delivery
     {
         if (! $delivery->providerOrderNo) {
+            if (in_array($delivery->status, ['BOOKING', 'BOOKING_UNCERTAIN'], true)) {
+                throw new RuntimeException('Confirm the existing Fez booking before cancelling it. Use Refresh status or check the Fez portal.');
+            }
             $delivery->forceFill(['status' => 'CANCELLED', 'lastError' => null])->save();
             $this->event($delivery, 'CANCELLED', $reason ?: 'Cancelled before booking.');
 
             return $delivery;
         }
 
-        if (! in_array($delivery->status, ['NOT_BOOKED', 'BOOKED', 'PENDING_PICKUP', 'AWAITING_FEZ_PAYMENT', 'BOOKING_FAILED'], true)) {
+        if (! in_array($delivery->status, Delivery::CANCELLABLE_STATUSES, true)) {
             throw new RuntimeException('This delivery can no longer be cancelled from SalesDock. Check the current Fez status first.');
         }
 
@@ -178,16 +236,48 @@ class DeliveryBooking
 
     public function applyWebhook(Delivery $delivery, string $providerStatus, array $payload): Delivery
     {
-        $status = $this->fez->normalizeStatus($providerStatus, (string) ($payload['paymentStatus'] ?? $delivery->paymentStatus ?? ''));
-        $delivery->forceFill([
-            'providerStatus' => $providerStatus,
-            'paymentStatus' => (string) ($payload['paymentStatus'] ?? $delivery->paymentStatus ?? '') ?: $delivery->paymentStatus,
-            'status' => $status,
-            'deliveredAt' => $status === 'DELIVERED' ? ($delivery->deliveredAt ?? now()) : $delivery->deliveredAt,
-        ])->save();
-        $this->event($delivery, $status, 'Fez webhook: '.$providerStatus, $payload);
+        return DB::transaction(function () use ($delivery, $providerStatus, $payload): Delivery {
+            $delivery = Delivery::query()->lockForUpdate()->findOrFail($delivery->id);
+            $previousStatus = $delivery->status;
+            $incoming = $this->fez->normalizeStatus($providerStatus);
+            $status = $this->progressStatus($delivery->status, $incoming);
+            if ($status !== $incoming) {
+                $this->event($delivery, $status, 'Ignored older Fez update: '.$providerStatus, $payload);
 
-        return $delivery;
+                return $delivery;
+            }
+            $delivery->forceFill([
+                'providerStatus' => $providerStatus,
+                'status' => $status,
+                'deliveredAt' => $status === 'DELIVERED' ? ($delivery->deliveredAt ?? now()) : $delivery->deliveredAt,
+            ])->save();
+            $this->event($delivery, $status, 'Fez webhook: '.$providerStatus, $payload);
+            $this->notifyIfNewProblem($delivery, $previousStatus);
+
+            return $delivery;
+        });
+    }
+
+    private function progressStatus(string $current, string $incoming): string
+    {
+        if (in_array($current, ['CANCELLED', 'RETURNED'], true) || ($current === 'DELIVERED' && $incoming !== 'RETURNED')) {
+            return $current;
+        }
+        if ($incoming === 'NEEDS_ATTENTION') {
+            return $incoming;
+        }
+        $progress = ['NOT_BOOKED' => 0, 'BOOKING' => 0, 'BOOKING_FAILED' => 0, 'BOOKING_UNCERTAIN' => 0,
+            'AWAITING_FEZ_PAYMENT' => 1, 'BOOKED' => 1, 'PENDING_PICKUP' => 2, 'PICKED_UP' => 3,
+            'IN_TRANSIT' => 4, 'DELIVERED' => 5, 'RETURNED' => 6, 'CANCELLED' => 6];
+        // Fez can retry a failed pickup or delivery, so any known status may follow a problem.
+        if ($current === 'NEEDS_ATTENTION') {
+            return isset($progress[$incoming]) ? $incoming : $current;
+        }
+        if ($incoming === 'AWAITING_FEZ_PAYMENT' && ($progress[$current] ?? 0) <= 2) {
+            return $incoming;
+        }
+
+        return ($progress[$incoming] ?? -1) < ($progress[$current] ?? -1) ? $current : $incoming;
     }
 
     /**
@@ -209,7 +299,7 @@ class DeliveryBooking
             ? DeliveryAccount::query()->whereKey($delivery->deliveryAccountId)->first()
             : $this->fez->accountFor($delivery->tenantId);
 
-        if (! $account) {
+        if (! $account || $account->tenantId !== $delivery->tenantId) {
             throw new RuntimeException('This shop has not connected a Fez Business account.');
         }
 
@@ -222,6 +312,15 @@ class DeliveryBooking
             ['deliveryId' => $delivery->id, 'status' => $status, 'description' => $description],
             ['payload' => $payload, 'occurredAt' => now(), 'createdAt' => now()]
         );
+    }
+
+    private function notifyIfNewProblem(Delivery $delivery, string $previousStatus): void
+    {
+        if ($delivery->status !== 'NEEDS_ATTENTION' || $previousStatus === 'NEEDS_ATTENTION') {
+            return;
+        }
+
+        $this->notifyMerchant($delivery, 'Fez delivery needs attention', 'Fez reported "'.$delivery->providerStatus.'" for delivery '.$delivery->providerOrderNo.'. Open the order for details and contact Fez if it is not resolved.');
     }
 
     private function notifyMerchant(Delivery $delivery, string $title, string $message): void

@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use RuntimeException;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -150,6 +151,26 @@ class Flutterwave implements PaymentGateway
         ]);
     }
 
+    public function transferAccount(array $payment): array
+    {
+        $data = $this->request('post', '/charges?type=bank_transfer', array_filter([
+            'email' => $payment['email'], 'fullname' => $payment['name'],
+            'amount' => round($payment['amount'], 2), 'currency' => 'NGN',
+            'tx_ref' => $payment['reference'], 'is_permanent' => false,
+            'subaccounts' => empty($payment['subaccountId']) ? null
+                : [['id' => $payment['subaccountId'], 'transaction_charge_type' => 'flat', 'transaction_charge' => 0]],
+        ], fn (mixed $value): bool => $value !== null))['meta']['authorization'] ?? [];
+        if (empty($data['transfer_account']) || empty($data['transfer_bank'])
+            || abs((float) ($data['transfer_amount'] ?? 0) - $payment['amount']) > 0.009) {
+            throw new RuntimeException('Flutterwave did not return matching transfer account details. Check payment status before retrying.');
+        }
+
+        return [
+            'accountNumber' => (string) $data['transfer_account'], 'bankName' => (string) $data['transfer_bank'],
+            'accountName' => (string) ($data['transfer_note'] ?? ''), 'expiresAt' => $data['account_expiration'] ?? null,
+        ];
+    }
+
     public function checkoutLink(array $payment): string
     {
         $payload = [
@@ -196,13 +217,93 @@ class Flutterwave implements PaymentGateway
         return $link;
     }
 
-    public function chargeAuthorization(array $payment): void
+    public function encryptionKey(): ?string
     {
-        $this->request('post', '/tokenized-charges', [
+        $key = trim(PlatformSetting::payment()['flutterwave']['encryption_key']);
+
+        return strlen($key) === 24 ? $key : null;
+    }
+
+    /**
+     * Charges a card typed into SalesDock's own form. Needs a PCI DSS certified account that Flutterwave has enabled for direct charges.
+     *
+     * @param  array{reference: string, amount: float, email: string, name: string, redirect: string}  $payment
+     * @param  array<string, mixed>  $card
+     * @return array{next: string, id: string, flwRef: string, message: string, redirect: ?string, fields: list<string>}
+     */
+    public function chargeCard(array $payment, #[SensitiveParameter] array $card): array
+    {
+        $key = $this->encryptionKey();
+        if ($key === null) {
+            throw new RuntimeException('The Flutterwave encryption key is missing. Add it under Admin → Settings → Payments.', 422);
+        }
+        $client = openssl_encrypt(json_encode(array_merge($card, [
+            'currency' => 'NGN',
+            'amount' => round($payment['amount'], 2),
+            'email' => $payment['email'],
+            'fullname' => $payment['name'],
+            'tx_ref' => $payment['reference'],
+            'redirect_url' => $payment['redirect'],
+        ]), JSON_THROW_ON_ERROR), 'DES-EDE3', $key, OPENSSL_RAW_DATA);
+        if ($client === false) {
+            throw new RuntimeException('The card details could not be encrypted.', 422);
+        }
+
+        return $this->cardStep($this->request('post', '/charges?type=card', ['client' => base64_encode($client)]));
+    }
+
+    /**
+     * @return array{next: string, id: string, flwRef: string, message: string, redirect: ?string, fields: list<string>}
+     */
+    public function validateCardCharge(string $flwRef, #[SensitiveParameter] string $otp): array
+    {
+        return $this->cardStep($this->request('post', '/validate-charge', ['otp' => $otp, 'flw_ref' => $flwRef, 'type' => 'card']));
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     * @return array{next: string, id: string, flwRef: string, message: string, redirect: ?string, fields: list<string>}
+     */
+    private function cardStep(array $body): array
+    {
+        $data = is_array($body['data'] ?? null) ? $body['data'] : [];
+        $authorization = is_array($body['meta']['authorization'] ?? null) ? $body['meta']['authorization'] : [];
+        $status = strtolower((string) ($data['status'] ?? ''));
+        $redirect = (string) ($authorization['redirect'] ?? '');
+        $next = match (true) {
+            $this->successful($status) => 'done',
+            $status === 'failed' => 'failed',
+            default => match ($authorization['mode'] ?? null) {
+                'pin' => 'pin',
+                'avs_noauth' => 'address',
+                'otp' => 'otp',
+                'redirect' => str_starts_with($redirect, 'https://') ? 'redirect' : 'pending',
+                default => 'pending',
+            },
+        };
+
+        return [
+            'next' => $next,
+            'id' => (string) ($data['id'] ?? ''),
+            'flwRef' => (string) ($data['flw_ref'] ?? ''),
+            'message' => (string) ($data['processor_response'] ?? ''),
+            'redirect' => $next === 'redirect' ? $redirect : null,
+            'fields' => array_values(array_intersect(['city', 'address', 'state', 'country', 'zipcode'], (array) ($authorization['fields'] ?? []))),
+        ];
+    }
+
+    public function chargeAuthorization(array $payment): ?string
+    {
+        $data = $this->request('post', '/tokenized-charges', [
             'token' => $payment['token'], 'email' => $payment['email'],
             'amount' => round($payment['amount'], 2), 'currency' => 'NGN', 'country' => 'NG',
             'tx_ref' => $payment['reference'], 'narration' => 'SalesDock software subscription renewal',
-        ]);
+            'redirect_url' => $payment['redirect'],
+        ])['data'] ?? [];
+        // Until Flutterwave approves the account for NOAUTH charges, the bank asks the card owner to approve each one.
+        $approval = $data['meta']['authorization']['redirect'] ?? null;
+
+        return is_string($approval) && str_starts_with($approval, 'https://') && ! $this->successful($data['status'] ?? null) ? $approval : null;
     }
 
     public function verifyTransaction(string $transactionId): array

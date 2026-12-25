@@ -3,6 +3,7 @@
 @section('title', 'Payment confirmation | SalesDock')
 
 @section('content')
+    <x-ui.receipt-print />
     <div class="page">
         <section class="card profile-narrow">
             <h1>{{ $order->status === 'COMPLETED' ? 'Payment confirmed' : 'Payment confirmation' }}</h1>
@@ -15,11 +16,24 @@
                 <p class="note ended">{{ $transaction->metadata['reviewReason'] ?? 'This payment needs reconciliation. Ask your manager to review it before collecting another payment.' }}</p>
             @elseif ($order->status === 'PENDING')
                 <p class="hint">Stock is set aside. The sale and revenue are recorded only after the payment provider confirms payment.</p>
-                <p class="hint">Use online checkout for card or bank transfer. Physical POS terminals are not connected yet.</p>
+                @if ($transaction->metadata['reservationExpiresAt'] ?? null)
+                    <p class="note">Stock reserved until <time datetime="{{ $transaction->metadata['reservationExpiresAt'] }}" id="reservation-deadline"></time>. The 15-minute deadline cannot be extended. A payment received after expiry requires review.</p>
+                    <script>document.getElementById('reservation-deadline').textContent = new Date(@json($transaction->metadata['reservationExpiresAt'])).toLocaleTimeString();</script>
+                @endif
+                @if ($account = ($transaction->metadata['transferAccount'] ?? null))
+                    <dl>
+                        <dt>Bank</dt><dd>{{ $account['bankName'] }}</dd>
+                        <dt>Account number</dt><dd><strong>{{ $account['accountNumber'] }}</strong></dd>
+                        <dt>Account details</dt><dd>{{ $account['accountName'] }}</dd>
+                        <dt>Send exactly</dt><dd>₦{{ number_format((float) $order->netAmount, 2) }}</dd>
+                    </dl>
+                    <p class="hint">Use these details for this sale only. The bank account may remain open beyond the stock reservation deadline; late payments require review.</p>
+                @else
                 <form method="post" action="{{ route('pos.payments.start', $order) }}" target="_blank">
                     @csrf
-                    <button type="submit">{{ empty($transaction->metadata['checkoutUrl']) ? 'Open secure checkout' : 'Reopen secure checkout' }}</button>
+                    <button type="submit">{{ $transaction->method === 'TRANSFER' ? 'Generate transfer account' : (empty($transaction->metadata['checkoutUrl']) ? 'Open secure checkout' : 'Reopen secure checkout') }}</button>
                 </form>
+                @endif
                 <form method="post" action="{{ route('pos.payments.refresh', $order) }}">
                     @csrf
                     <button type="submit" class="tool">Check payment status</button>
@@ -30,9 +44,18 @@
                 <p>Provider reference: {{ $transaction->gatewayRef }}</p>
             @endif
             @if ($order->status === 'COMPLETED')
-                <p><a href="{{ route('orders.show', $order) }}" target="_blank" rel="noopener">View order / print receipt</a></p>
+                @if ($transaction->metadata['collectedAt'] ?? null)
+                    <p class="note">Goods collected.</p>
+                @elseif (! ($transaction->metadata['needsReview'] ?? false))
+                    <p class="hint">Payment is confirmed. Hand over the goods, then record collection.</p>
+                    <form method="post" action="{{ route('pos.payments.collect', $order) }}" data-busy>
+                        @csrf
+                        <button type="submit">Mark goods collected</button>
+                    </form>
+                @endif
+                <p><a href="{{ route('orders.show', $order) }}" data-print-receipt>Print receipt</a> · <a href="{{ route('orders.show', $order) }}">View order</a></p>
             @endif
-            <p><a href="{{ route('pos') }}">Back to register</a></p>
+            <p><a href="{{ route('pos') }}">{{ $order->status === 'PENDING' ? 'Park payment and serve next customer' : 'Back to register' }}</a></p>
         </section>
     </div>
     @if ($order->status === 'PENDING')

@@ -74,7 +74,7 @@
 @endonce
 
 <article class="inv-sheet" aria-label="Invoice {{ $invoice->invoiceNumber }}">
-    <div class="inv-watermark" aria-hidden="true"><img src="{{ asset('SalesDock.svg') }}" alt=""></div>
+    <div class="inv-watermark" aria-hidden="true"><img src="{{ asset('salesdock-logo.png') }}" alt=""></div>
 
     <header class="inv-head">
         <div class="inv-brand">
@@ -171,7 +171,7 @@
         @if ($isPaid)
             <p>This invoice has been paid in full. Your subscription runs until {{ $date($invoice->periodEnd) }}.</p>
         @elseif ($invoice->status === 'PENDING')
-            <p>Pay securely from Billing in your SalesDock dashboard by card, bank transfer or USSD.</p>
+            <p>Pay securely from Billing in your SalesDock dashboard by card{{ app(\App\Services\PaymentManager::class)->transferEnabled() ? ' or bank transfer' : '' }}.</p>
         @elseif ($invoice->failureReason)
             <p>{{ $invoice->failureReason }}</p>
         @endif

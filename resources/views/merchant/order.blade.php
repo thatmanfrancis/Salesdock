@@ -99,7 +99,9 @@
                         @elseif ($delivery->status === 'BOOKING_FAILED')
                             <p class="note ended">Booking failed{{ $delivery->lastError ? ': '.$delivery->lastError : '' }}. Fix the issue (often Fez wallet funds), then retry. SalesDock reuses the same delivery reference.</p>
                         @elseif ($delivery->status === 'BOOKING_UNCERTAIN')
-                            <p class="note soon">SalesDock could not confirm whether Fez created this delivery. Refresh/check Fez before retrying so it is not duplicated.</p>
+                            <p class="note soon">SalesDock could not confirm whether Fez created this delivery. Refresh status checks for the existing shipment using its reference.</p>
+                        @elseif ($delivery->status === 'NEEDS_ATTENTION')
+                            <p class="note ended">Fez reported a problem{{ $delivery->providerStatus ? ': '.$delivery->providerStatus : '' }}. Fez may try again. Contact Fez if it is not resolved, or cancel if the parcel has not been collected.</p>
                         @elseif ($delivery->lastError)
                             <p class="hint">{{ $delivery->lastError }}</p>
                         @endif
@@ -110,8 +112,10 @@
                             @if ($shop && $order->status === 'COMPLETED' && in_array($delivery->status, ['NOT_BOOKED', 'BOOKING_FAILED'], true))
                                 <form method="post" action="{{ route('orders.delivery.book', $order) }}">@csrf<button type="submit">{{ $delivery->status === 'BOOKING_FAILED' ? 'Retry Fez booking' : 'Book Fez pickup' }}</button></form>
                             @endif
-                            @if ($delivery->providerOrderNo && !in_array($delivery->status, ['DELIVERED', 'CANCELLED', 'RETURNED'], true))
+                            @if ($delivery->providerOrderNo || $delivery->status === 'BOOKING_UNCERTAIN')
                                 <form method="post" action="{{ route('deliveries.refresh', $delivery) }}">@csrf<button class="tool" type="submit">Refresh status</button></form>
+                            @endif
+                            @if ($delivery->providerOrderNo && !in_array($delivery->status, ['DELIVERED', 'CANCELLED', 'RETURNED'], true))
                                 <form method="post" action="{{ route('deliveries.cancel', $delivery) }}" onsubmit="return confirm('Cancel this Fez delivery? Any eligible refund goes to your Fez wallet.');">@csrf<input type="hidden" name="reason" value="Cancelled from SalesDock"><button class="quiet" type="submit">Cancel delivery</button></form>
                             @endif
                             @if ($deliveryPortalUrl)

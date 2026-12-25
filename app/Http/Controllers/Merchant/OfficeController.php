@@ -1209,20 +1209,20 @@ class OfficeController extends MerchantController
                 'unlinkedProducts' => Product::query()->where('tenantId', $tenant->id)->where('isActive', true)->whereNull('supplierId')->count(),
             ] : null,
             'storeUrl' => $tenant->slug ? route('store.show', $tenant->slug) : null,
-            'banks' => in_array($section, ['storefront', 'payments'], true) ? app(PaymentManager::class)->active()->banks() : [],
+            'banks' => in_array($section, ['storefront', 'payments'], true) ? ($section === 'payments' ? app(PaymentManager::class)->forPos($tenant) : app(PaymentManager::class)->active())->banks() : [],
             'platformSplitPercent' => $section === 'storefront'
                 ? round((float) PlatformSetting::payment()['platform_split'] * 100, 1)
                 : null,
             'payoutConnected' => in_array($section, ['storefront', 'payments'], true) && $store
-                ? (bool) $store->{app(PaymentManager::class)->active()->subaccountColumn()}
+                ? (bool) $store->{($section === 'payments' ? app(PaymentManager::class)->forPos($tenant) : app(PaymentManager::class)->active())->subaccountColumn()}
                 : false,
-            'gatewayLabel' => in_array($section, ['storefront', 'payments'], true) ? app(PaymentManager::class)->active()->label() : null,
+            'gatewayLabel' => in_array($section, ['storefront', 'payments'], true) ? ($section === 'payments' ? app(PaymentManager::class)->forPos($tenant) : app(PaymentManager::class)->active())->label() : null,
             'canChangePayoutAccount' => $this->canChangePayoutAccount(),
             'deliveryAccount' => $section === 'delivery' ? DeliveryAccount::query()->firstOrNew(['tenantId' => $tenant->id]) : null,
             'deliveryStates' => $section === 'delivery' ? FezDelivery::states() : [],
             'deliveryConfig' => $section === 'delivery' ? PlatformSetting::delivery() : null,
             'deliveryAttention' => $section === 'delivery'
-                ? Delivery::query()->where('tenantId', $tenant->id)->whereIn('status', ['AWAITING_FEZ_PAYMENT', 'BOOKING_FAILED', 'BOOKING_UNCERTAIN'])->count()
+                ? Delivery::query()->where('tenantId', $tenant->id)->whereIn('status', Delivery::ATTENTION_STATUSES)->count()
                 : 0,
         ]);
     }
@@ -1233,10 +1233,12 @@ class OfficeController extends MerchantController
         $data = $request->validate([
             'bankCode' => ['required', 'string', 'max:20'],
             'bankAccount' => ['required', 'string', 'regex:/^[0-9]{10}$/'],
+            'posPaymentProvider' => ['nullable', Rule::in(['paystack', 'flutterwave'])],
         ]);
 
         try {
-            $accountName = $payouts->resolveAccount($data['bankCode'], $data['bankAccount']);
+            $gateway = ! empty($data['posPaymentProvider']) ? app(PaymentManager::class)->driver($data['posPaymentProvider']) : null;
+            $accountName = $payouts->resolveAccount($data['bankCode'], $data['bankAccount'], $gateway);
         } catch (\RuntimeException $exception) {
             if ($exception->getCode() === 503) {
                 Log::warning('Bank account lookup unavailable', [
@@ -1306,9 +1308,9 @@ class OfficeController extends MerchantController
     }
 
     /** @param array{bankCode: string, bankAccount: string} $details */
-    private function confirmPayoutAccountChange(Request $request, StorefrontConfig $store, array $details): void
+    private function confirmPayoutAccountChange(Request $request, StorefrontConfig $store, array $details, bool $force = false): void
     {
-        if (! $this->payoutAccountChanged($store, $details)) {
+        if (! $force && ! $this->payoutAccountChanged($store, $details)) {
             return;
         }
         abort_unless($this->canChangePayoutAccount(), 403);
@@ -1334,6 +1336,7 @@ class OfficeController extends MerchantController
         }
         $data = $request->validate([
             'paymentMethodsPresent' => ['nullable', 'boolean'],
+            'posPaymentProvider' => ['nullable', Rule::in(['paystack', 'flutterwave'])],
             'posPaymentMethods' => ['sometimes', 'array', 'min:1'],
             'posPaymentMethods.*' => ['required', 'string', Rule::in(array_keys(Tenant::POS_PAYMENT_METHODS)), 'distinct'],
             'cashlessOnly' => ['nullable', 'boolean'],
@@ -1343,7 +1346,12 @@ class OfficeController extends MerchantController
             'accountName' => ['nullable', 'string', 'max:255'],
         ]);
         $tenant = Tenant::query()->findOrFail($this->tenantId());
+        if (array_key_exists('posPaymentProvider', $data) && $data['posPaymentProvider'] !== $tenant->posPaymentProvider) {
+            $store = StorefrontConfig::query()->firstOrNew(['tenantId' => $tenant->id]);
+            $this->confirmPayoutAccountChange($request, $store, ['bankCode' => (string) $store->bankCode, 'bankAccount' => (string) $store->bankAccount], true);
+        }
         $tenant->fill([
+            'posPaymentProvider' => array_key_exists('posPaymentProvider', $data) ? $data['posPaymentProvider'] : $tenant->posPaymentProvider,
             'cashlessOnly' => $request->boolean('cashlessOnly'),
             'requireVerifiedPayments' => $request->boolean('requireVerifiedPayments'),
             'posPaymentMethods' => $data['posPaymentMethods'] ?? $tenant->posPaymentMethods,
@@ -1354,16 +1362,17 @@ class OfficeController extends MerchantController
         if (! empty($data['bankAccount'])) {
             $store = StorefrontConfig::query()->firstOrNew(['tenantId' => $tenant->id]);
             $this->confirmPayoutAccountChange($request, $store, $data);
-            if ($this->canChangePayoutAccount() && ($this->payoutAccountChanged($store, $data) || ! $store->{app(PaymentManager::class)->active()->subaccountColumn()})) {
+            $gateway = app(PaymentManager::class)->forPos($tenant);
+            if ($this->canChangePayoutAccount() && ($this->payoutAccountChanged($store, $data) || ! $store->{$gateway->subaccountColumn()})) {
                 try {
-                    app(StorePayouts::class)->sync($tenant, $store, $data);
+                    app(StorePayouts::class)->sync($tenant, $store, $data, $gateway);
                 } catch (\RuntimeException $exception) {
                     return back()->withInput($request->except('password'))->withErrors(['bankAccount' => $exception->getMessage()]);
                 }
             }
         }
         if ($request->boolean('requireVerifiedPayments')) {
-            app(PosPayments::class)->assertReady($tenant->id);
+            app(PosPayments::class)->assertReady($tenant->id, $tenant);
         }
         $tenant->forceFill([
             'cashlessOnly' => $request->boolean('cashlessOnly'),
@@ -1838,6 +1847,8 @@ class OfficeController extends MerchantController
             'subscription' => $subscription,
             'renewalSetup' => $subscription && app(RecurringBilling::class)->canAuthorize($this->user(), $tenantId) && ! $subscription->autoRenew
                 ? app(RecurringBilling::class)->renewalSetup($subscription) : null,
+            'renewalApprovalUrl' => $subscription && app(RecurringBilling::class)->canAuthorize($this->user(), $tenantId)
+                ? app(RecurringBilling::class)->renewalApprovalUrl($tenantId) : null,
             'pendingRenewalConsent' => BillingInvoice::query()->where('tenantId', $tenantId)->where('status', 'PENDING')
                 ->where('billingMetadata->autoRenewRequested', true)
                 ->when($subscription?->recurringConsent['revokedAt'] ?? null, fn ($query, $revokedAt) => $query->where('billingMetadata->consent->acceptedAt', '>', $revokedAt))->exists(),

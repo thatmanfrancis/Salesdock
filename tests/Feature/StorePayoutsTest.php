@@ -210,7 +210,7 @@ class StorePayoutsTest extends TestCase
         Http::fake(['api.paystack.co/subaccount' => Http::response(['status' => true, 'data' => ['subaccount_code' => 'ACCT_new']])]);
 
         $this->withoutMiddleware(ShareWorkspace::class)->actingAs($owner)
-            ->post(route('settings.update'), ['section' => 'payments', 'bankCode' => '035', 'bankAccount' => '0123456789', 'accountName' => 'TYPED NAME'])
+            ->post(route('settings.update'), ['section' => 'payments', 'bankCode' => '035', 'bankAccount' => '0123456789', 'accountName' => 'TYPED NAME', 'password' => 'test-password'])
             ->assertSessionHasNoErrors()->assertRedirect(route('settings', ['section' => 'payments']));
 
         $this->assertDatabaseHas('storefront_config', ['tenantId' => $owner->tenantId, 'accountName' => 'CONFIRMED SHOP OWNER', 'bankAccount' => '0123456789', 'paystackSubaccountCode' => 'ACCT_new']);

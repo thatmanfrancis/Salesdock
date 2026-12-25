@@ -112,6 +112,16 @@
                             @csrf
                             <input type="hidden" name="section" value="payments">
                             <p class="kicker">In-store payments</p>
+                            @if ($canChangePayoutAccount)
+                            <label><span>POS payment provider</span>
+                                <select name="posPaymentProvider">
+                                    <option value="">Platform default</option>
+                                    <option value="paystack" @selected(old('posPaymentProvider', $tenant->posPaymentProvider) === 'paystack')>Paystack</option>
+                                    <option value="flutterwave" @selected(old('posPaymentProvider', $tenant->posPaymentProvider) === 'flutterwave')>Flutterwave</option>
+                                </select>
+                            </label>
+                            @endif
+                            <p class="hint">The selected provider must be configured by SalesDock and connected to your collection account. Existing payment requests keep their original provider.</p>
                             <input type="hidden" name="paymentMethodsPresent" value="1">
                             <p class="hint">Choose which payment buttons cashiers can use at the register.</p>
                             @foreach (\App\Models\Tenant::POS_PAYMENT_METHODS as $method => $label)
@@ -251,7 +261,7 @@
                                 <p class="note ended">Fez delivery is currently disabled by SalesDock admin.</p>
                             @endif
                             @if (($deliveryAttention ?? 0) > 0)
-                                <p class="note soon">{{ $deliveryAttention }} deliver{{ $deliveryAttention === 1 ? 'y needs' : 'ies need' }} attention (waiting for Fez wallet funds, failed, or uncertain). Open the affected orders to refresh or retry.</p>
+                                <p class="note soon">{{ $deliveryAttention }} deliver{{ $deliveryAttention === 1 ? 'y needs' : 'ies need' }} attention (waiting for Fez wallet funds, failed, uncertain, or reported by Fez as a problem). Open the affected orders to refresh or retry.</p>
                             @endif
                             @if ($deliveryAccount?->exists)
                                 <div class="supplier-facts">
@@ -259,6 +269,9 @@
                                     <div><span>Organisation</span><strong>{{ $deliveryAccount->orgName ?: '—' }}</strong></div>
                                     <div><span>Last tested</span><strong>{{ $deliveryAccount->lastTestedAt?->format('d M Y H:i') ?: 'Not tested' }}</strong></div>
                                 </div>
+                                @if ($deliveryAccount->enabled && ! $deliveryAccount->readyForCheckout())
+                                    <p class="note soon">Customers cannot choose Fez yet. Add a pickup address and state, save, then test the connection.</p>
+                                @endif
                                 @if ($deliveryAccount->lastError)
                                     <p class="note ended">{{ $deliveryAccount->lastError }}</p>
                                 @endif
@@ -290,7 +303,7 @@
                             </div>
                             <label class="switch"><span>Enable Fez delivery at checkout</span><input type="checkbox" name="enabled" value="1" @checked(old('enabled', $deliveryAccount->enabled ?? false))></label>
                             <label class="switch"><span>Automatically book Fez after payment is confirmed</span><input type="checkbox" name="autoBook" value="1" @checked(old('autoBook', $deliveryAccount->autoBook ?? false))></label>
-                            <p class="hint">Add each product's weight on its product page. If a product has no weight, SalesDock uses the default parcel weight above. Keep enough funds in your Fez wallet; if Fez reports “Pending Payment”, top up in Fez and refresh the order here.</p>
+                            <p class="hint">Add each product's weight on its product page. If a product has no weight, SalesDock uses the default parcel weight above. Fez is quoted and booked in whole kilograms, so part kilograms round up. Keep enough funds in your Fez wallet; if Fez reports “Pending Payment”, top up in Fez and refresh the order here.</p>
                             @if (($deliveryConfig['portal_url'] ?? '') !== '')
                                 <p><a href="{{ $deliveryConfig['portal_url'] }}" target="_blank" rel="noreferrer">Open Fez Business Portal</a></p>
                             @endif
@@ -302,6 +315,12 @@
                             <form method="post" action="{{ route('settings.delivery.test') }}">
                                 @csrf
                                 <button class="tool" type="submit">Test connection</button>
+                            </form>
+                            <p class="hint">Register the callback after saving and testing your Fez account. Fez sends delivery updates here:</p>
+                            <p><code>{{ route('delivery.webhook.account', ['accountId' => $deliveryAccount->id]) }}</code></p>
+                            <form method="post" action="{{ route('settings.delivery.webhook') }}" data-busy>
+                                @csrf
+                                <button class="tool" type="submit" data-loading="Registering…"><span data-label>Register Fez webhook</span></button>
                             </form>
                         @endif
                     </section>
@@ -380,10 +399,10 @@
     </div>
     @if (in_array($section, ['payments', 'storefront'], true))
         <div class="ui-modal" data-payout-password-modal hidden>
-            <button type="button" class="ui-filter-backdrop" data-payout-password-cancel aria-label="Cancel bank account change"></button>
+            <button type="button" class="ui-filter-backdrop" data-payout-password-cancel aria-label="Cancel collection settings change"></button>
             <div class="ui-modal-sheet" role="dialog" aria-modal="true" aria-labelledby="payout-password-title" aria-describedby="payout-password-description">
                 <div class="ui-filter-head"><strong id="payout-password-title">Confirm bank account change</strong></div>
-                <p id="payout-password-description">Enter your login password to save the new bank account. This changes where your business receives payments.</p>
+                <p id="payout-password-description">Enter your login password to change the collection bank account or payment provider.</p>
                 <div class="ui-modal-grid">
                     <label class="wide">
                         <span>Login password <span class="req">*</span></span>
@@ -453,9 +472,12 @@
             const name = form.elements.namedItem('accountName');
             const savedBank = @json((string) $store->bankCode);
             const savedAccount = @json((string) $store->bankAccount);
+            const provider = form.elements.namedItem('posPaymentProvider');
+            const savedProvider = @json((string) $tenant->posPaymentProvider);
+            const providerChanged = () => provider && provider.value !== savedProvider;
             const accountChanged = () => bank.value !== savedBank || number.value !== savedAccount;
             form.addEventListener('submit', (event) => {
-                if ((savedAccount || bank.value || number.value) && accountChanged() && !form.querySelector('[data-payout-password-value]')?.value) {
+                if ((providerChanged() || ((savedAccount || bank.value || number.value) && accountChanged())) && !form.querySelector('[data-payout-password-value]')?.value) {
                     event.preventDefault();
                     openPasswordModal(form);
                 }
@@ -485,7 +507,7 @@
                             method: 'POST',
                             headers: { 'Accept': 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': form.elements.namedItem('_token').value },
                             credentials: 'same-origin',
-                            body: JSON.stringify({ bankCode: bank.value, bankAccount: number.value }),
+                            body: JSON.stringify({ bankCode: bank.value, bankAccount: number.value, posPaymentProvider: provider?.value || undefined }),
                             signal: pending.signal,
                         });
                         const result = await response.json().catch(() => ({
@@ -511,6 +533,7 @@
                 }, 500);
             };
             bank.addEventListener('change', resolve);
+            provider?.addEventListener('change', resolve);
             number.addEventListener('input', resolve);
             if (accountChanged() && bank.value && number.value) resolve();
             if (savedAccount && !accountChanged()) status.textContent = 'Your saved bank account is shown above. Changing it requires your login password.';

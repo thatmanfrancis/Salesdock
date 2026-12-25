@@ -5,13 +5,17 @@ namespace App\Http\Controllers\Billing;
 use App\Contracts\PaymentGateway;
 use App\Http\Controllers\Controller;
 use App\Models\BillingInvoice;
+use App\Models\Plan;
+use App\Models\Subscription;
 use App\Models\WebhookEvent;
 use App\Services\BillingService;
 use App\Services\PaymentManager;
 use App\Services\RecurringBilling;
 use App\Services\SaleRecorder;
+use App\Services\TransferCheckout;
 use App\Support\PlanTour;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
@@ -19,31 +23,47 @@ use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class PaymentController extends Controller
 {
-    public function checkout(string $invoice, PaymentManager $payments)
+    public function checkout(Request $request, string $invoice, PaymentManager $payments): Response
     {
-        $record = BillingInvoice::query()->where('invoiceNumber', $invoice)->where('status', 'PENDING')->firstOrFail();
-        $gateway = isset($record->billingMetadata['provider']) ? $payments->driver($record->billingMetadata['provider']) : $payments->active();
-
-        return view('billing.pay', [
-            'invoice' => $record,
-            'canAutoRenew' => app(RecurringBilling::class)->canAuthorize(Auth::user(), $record->tenantId) && app(RecurringBilling::class)->supportsCycle($record->billingCycle),
-            'ready' => $gateway->ready(),
-            'gatewayLabel' => $gateway->label(),
-        ]);
+        return $this->payPage($request, BillingInvoice::query()->where('invoiceNumber', $invoice)->where('status', 'PENDING')->firstOrFail(), $payments);
     }
 
-    public function pay(BillingInvoice $invoice, PaymentManager $payments)
+    public function pay(Request $request, BillingInvoice $invoice, PaymentManager $payments): Response
     {
         abort_unless($invoice->tenantId === $this->user()->tenantId, 404);
         abort_unless($invoice->status === 'PENDING', 404);
-        $gateway = isset($invoice->billingMetadata['provider']) ? $payments->driver($invoice->billingMetadata['provider']) : $payments->active();
 
-        return view('billing.pay', [
+        return $this->payPage($request, $invoice, $payments);
+    }
+
+    private function payPage(Request $request, BillingInvoice $invoice, PaymentManager $payments): Response
+    {
+        $metadata = $invoice->billingMetadata ?? [];
+        $gateway = isset($metadata['provider']) ? $payments->driver($metadata['provider']) : $payments->active();
+        $hostedOpen = isset($metadata['checkoutState']) && $metadata['checkoutState'] !== TransferCheckout::STATE && ! ($metadata['cardForm'] ?? false);
+        $cardForm = $payments->cardForm() !== null && ! $hostedOpen && CardPaymentController::secure($request);
+
+        $response = response()->view('billing.pay', [
             'invoice' => $invoice,
             'canAutoRenew' => app(RecurringBilling::class)->canAuthorize(Auth::user(), $invoice->tenantId) && app(RecurringBilling::class)->supportsCycle($invoice->billingCycle),
             'ready' => $gateway->ready(),
             'gatewayLabel' => $gateway->label(),
+            'cardForm' => $cardForm,
+            'transfer' => $payments->transferEnabled(),
+            'transferAccount' => TransferCheckout::current($invoice),
+            'planName' => Plan::query()->find($metadata['planId'] ?? $invoice->gatewayRef)?->name,
+            'replacesPlan' => Subscription::query()->where('tenantId', $invoice->tenantId)->where('status', 'ACTIVE')->where('currentPeriodEnd', '>', now())->exists(),
         ]);
+        if ($cardForm) {
+            // Keep analytics, chat and every other outside script away from the card fields.
+            $response->headers->add([
+                'Cache-Control' => 'no-store, private',
+                'Referrer-Policy' => 'same-origin',
+                'Content-Security-Policy' => "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.bunny.net; font-src 'self' https://fonts.bunny.net; img-src 'self' data:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+            ]);
+        }
+
+        return $response;
     }
 
     public function start(Request $request, string $invoice, PaymentManager $payments)
@@ -89,7 +109,7 @@ class PaymentController extends Controller
             return $this->failed($ref, $back, 'failed', 'We could not confirm the payment yet: '.$e->getMessage().' If you were charged, it will update automatically within a few minutes.');
         }
 
-        if ($gateway->baseReference((string) ($payment['tx_ref'] ?? '')) !== $ref || $billing->settlePayment($payment, $gateway, $sales) === null) {
+        if ($gateway->baseReference((string) ($payment['tx_ref'] ?? '')) !== $ref || in_array($billing->settlePayment($payment, $gateway, $sales), [null, 'review'], true)) {
             return $this->failed($ref, $back, 'failed', 'Payment did not complete. You can try the same invoice again.');
         }
 

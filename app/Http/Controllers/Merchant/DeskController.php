@@ -123,6 +123,7 @@ class DeskController extends MerchantController
         $branchId = $stock->resolveBranch($tenantId, $this->user()->branchId);
 
         return view('merchant.pos', [
+            'awaitingPayments' => $this->awaitingPosPayments(),
             'checkoutPolicy' => Tenant::query()->findOrFail($tenantId),
             'products' => $products,
             'branchStock' => $branchId ? $stock->availableQuantitiesAt($tenantId, $branchId, $products->pluck('id')->all()) : null,
@@ -148,7 +149,7 @@ class DeskController extends MerchantController
         $products = Product::query()->where('tenantId', $tenantId)->where('isActive', true)->get(['id', 'currentStock', 'reservedQty']);
         $quantities = $branchId ? $stock->availableQuantitiesAt($tenantId, $branchId, $products->pluck('id')->all()) : [];
 
-        return response()->json(['paymentMethods' => Tenant::query()->findOrFail($tenantId)->enabledPosPaymentMethods(), 'stock' => $products->mapWithKeys(fn (Product $product): array => [
+        return response()->json(['awaitingPayments' => $this->awaitingPosPayments(), 'paymentMethods' => Tenant::query()->findOrFail($tenantId)->enabledPosPaymentMethods(), 'stock' => $products->mapWithKeys(fn (Product $product): array => [
             $product->id => max(0, min($product->currentStock - $product->reservedQty, $quantities[$product->id] ?? $product->currentStock)),
         ])])->header('Cache-Control', 'no-store');
     }
@@ -255,7 +256,14 @@ class DeskController extends MerchantController
 
     public function dropHold(Hold $hold, SaleRecorder $sales)
     {
-        $this->guardHold($hold);
+        $this->guardHold($hold, requireActive: false);
+        if ($hold->status !== 'ACTIVE') {
+            if (session('pos_hold') === $hold->id) {
+                session()->forget(['pos_cart', 'pos_hold']);
+            }
+
+            return redirect()->route('pos')->with('status', 'This hold has already been processed. The holds list has been refreshed.');
+        }
         $sales->releaseHold($hold, 'CANCELLED', 'Hold dropped at POS');
         if (session('pos_hold') === $hold->id) {
             session()->forget(['pos_cart', 'pos_hold']);
@@ -886,13 +894,26 @@ class DeskController extends MerchantController
         ]);
     }
 
-    public function showOrder(Order $order)
+    public function showOrder(Request $request, Order $order)
     {
-        abort_unless($this->managesOrders(), 403);
         $this->guardOrder($order);
+        $ownPosReceipt = $request->boolean('receipt') && $order->channel === 'POS' && $order->cashierId === $this->user()->id
+            && ! empty(Permissions::normalize($this->user()->loadMissing('role')->role?->permissions ?? [])['canUsePOS']);
+        abort_unless($this->managesOrders() || $ownPosReceipt, 403);
 
         $items = OrderItem::query()->where('orderId', $order->id)->get();
         $names = Product::query()->whereIn('id', $items->pluck('productId'))->pluck('name', 'id');
+        if ($request->boolean('receipt')) {
+            $transactions = Transaction::query()->where('orderId', $order->id)->get();
+            abort_unless($order->status === 'COMPLETED' && ! $transactions->contains(fn (Transaction $transaction): bool => (bool) ($transaction->metadata['needsReview'] ?? false)), 409, 'A paid receipt is available only after payment is confirmed and reconciled.');
+
+            return response()->view('merchant.receipt', [
+                'order' => $order, 'items' => $items, 'names' => $names,
+                'tenant' => Tenant::query()->findOrFail($order->tenantId),
+                'transactions' => $transactions,
+                'branchName' => $order->branchId ? Branch::query()->whereKey($order->branchId)->value('name') : null,
+            ])->header('Cache-Control', 'no-store');
+        }
         $shop = ! $this->cashierOnly();
         $choices = collect($this->orderTransitions($order->status))
             ->reject(fn ($status) => $status === 'CANCELLED')
@@ -1546,6 +1567,9 @@ class DeskController extends MerchantController
             'email+whatsapp', 'whatsapp+email' => 'Purchase order emailed and sent on WhatsApp to '.$supplier->name.'.',
             default => 'Purchase order marked as sent.',
         };
+        if ($channel === 'email' && in_array('whatsapp', SupplierMessenger::channels($supplier), true)) {
+            $status .= ' It did not go out on WhatsApp.';
+        }
 
         return back()->with('status', $status);
     }
@@ -2390,9 +2414,9 @@ class DeskController extends MerchantController
         return $hold->id;
     }
 
-    private function guardHold(Hold $hold): void
+    private function guardHold(Hold $hold, bool $requireActive = true): void
     {
-        abort_unless($hold->tenantId === $this->tenantId() && $hold->status === 'ACTIVE', 404);
+        abort_unless($hold->tenantId === $this->tenantId() && (! $requireActive || $hold->status === 'ACTIVE'), 404);
         if ($this->cashierOnly()) {
             abort_unless($hold->cashierId === $this->user()->id, 404);
         }
@@ -2516,6 +2540,11 @@ class DeskController extends MerchantController
             'status' => $status,
         ]);
 
+        if ($status !== 'REJECTED') {
+            $reminder = Delivery::query()->where('tenantId', $refund->tenantId)->where('orderId', $refund->orderId)->first()?->refundReminder();
+            $message .= $reminder ? ' '.$reminder : '';
+        }
+
         return back()->with('status', $message);
     }
 
@@ -2633,6 +2662,28 @@ class DeskController extends MerchantController
     {
         abort_unless($this->managesInventory(), 403);
         abort_unless($purchaseOrder->tenantId === $this->tenantId(), 404);
+    }
+
+    /** @return array<int, array{reference: string, status: string, amount: string, url: string}> */
+    private function awaitingPosPayments(): array
+    {
+        $orders = Order::query()->where('tenantId', $this->tenantId())->where('cashierId', $this->user()->id)
+            ->where('channel', 'POS')->where('paymentVerificationRequired', true)
+            ->where('createdAt', '>=', now()->subHours(8))->latest('createdAt')->limit(12)->get();
+        $transactions = Transaction::query()->whereIn('orderId', $orders->pluck('id'))->get()->keyBy('orderId');
+
+        return $orders->map(fn (Order $order): array => [
+            'reference' => $order->paymentRef,
+            'status' => match (true) {
+                (bool) ($transactions->get($order->id)?->metadata['needsReview'] ?? false) => 'PAYMENT NEEDS REVIEW',
+                ! empty($transactions->get($order->id)?->metadata['collectedAt']) => 'COLLECTED',
+                $order->status === 'COMPLETED' => 'PAID — AWAITING COLLECTION',
+                ! empty($transactions->get($order->id)?->metadata['reservationExpiredAt']) => 'RESERVATION EXPIRED',
+                default => $order->status,
+            },
+            'amount' => $this->money($order->netAmount),
+            'url' => route('pos.payments.show', $order),
+        ])->all();
     }
 
     private function cashierOnly(): bool

@@ -64,6 +64,35 @@ class VerificationRecoveryTest extends TestCase
         $this->assertAuthenticated();
     }
 
+    public function test_a_finished_signup_is_counted_once_by_the_meta_pixel(): void
+    {
+        Http::preventStrayRequests();
+        $signup = $this->registration();
+        $signup->update(['verificationChannel' => 'email']);
+        $this->withSession(['pending_registration' => $signup->id])
+            ->post(route('register.verify-otp'), ['email' => $signup->email, 'otp' => '123456'])
+            ->assertRedirect(route('register.complete'));
+
+        $this->get(route('register.complete'))->assertOk()
+            ->assertSee("fbq('track', 'CompleteRegistration')", false)
+            ->assertSee(route('dashboard'), false)
+            ->assertDontSee($signup->email);
+        $this->get(route('register.complete'))->assertRedirect(route('dashboard'));
+        $this->get(route('dashboard'))->assertOk()->assertDontSee('fbevents.js', false);
+    }
+
+    public function test_pages_opened_with_a_secret_token_keep_it_from_trackers(): void
+    {
+        config(['services.google_analytics.measurement_id' => 'G-TEST12345',
+            'services.tawk.property_id' => 'property', 'services.tawk.widget_id' => 'widget']);
+
+        $this->get(route('password.reset', ['token' => 'secret-token']))->assertOk()
+            ->assertSee('page_location: withoutToken(location.href)', false)
+            ->assertSee("relList.add('noreferrer')", false)
+            ->assertDontSee('embed.tawk.to', false);
+        $this->get(route('login'))->assertOk()->assertSee('embed.tawk.to', false);
+    }
+
     public function test_previously_issued_whatsapp_code_can_still_finish_signup(): void
     {
         Http::preventStrayRequests();

@@ -152,8 +152,22 @@ class RegisterController extends Controller
         Auth::login($result);
         $request->session()->forget(['pending_registration', 'verification_email']);
         $request->session()->regenerate();
+        $request->session()->put('signup_completed', true);
 
-        return redirect($result->homePath());
+        return redirect()->route('register.complete');
+    }
+
+    /**
+     * Shown once after signup so the Meta Pixel can count it without loading on the dashboard.
+     */
+    public function complete(Request $request): View|RedirectResponse
+    {
+        $home = $request->user()->homePath();
+        if (! $request->session()->pull('signup_completed')) {
+            return redirect($home);
+        }
+
+        return view('auth.signup-complete', ['home' => $home]);
     }
 
     private function codeError(string $message): RedirectResponse

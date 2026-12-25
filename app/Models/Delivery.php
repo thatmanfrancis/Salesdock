@@ -16,6 +16,12 @@ class Delivery extends Model
 
     public const UPDATED_AT = 'updatedAt';
 
+    /** Statuses a shop has to act on. */
+    public const ATTENTION_STATUSES = ['AWAITING_FEZ_PAYMENT', 'BOOKING_FAILED', 'BOOKING_UNCERTAIN', 'NEEDS_ATTENTION'];
+
+    /** Fez makes the final decision, because a problem can happen before or after pickup. */
+    public const CANCELLABLE_STATUSES = ['NOT_BOOKED', 'BOOKED', 'PENDING_PICKUP', 'AWAITING_FEZ_PAYMENT', 'BOOKING_FAILED', 'NEEDS_ATTENTION'];
+
     protected $guarded = [];
 
     public $incrementing = false;
@@ -63,10 +69,23 @@ class Delivery extends Model
         return $this->hasMany(DeliveryEvent::class, 'deliveryId')->latest('occurredAt');
     }
 
+    /** What staff should do about this delivery when the order is refunded. */
+    public function refundReminder(): ?string
+    {
+        return match (true) {
+            in_array($this->status, ['DELIVERED', 'CANCELLED', 'RETURNED'], true) => null,
+            ! $this->providerOrderNo && in_array($this->status, ['NOT_BOOKED', 'BOOKING_FAILED'], true) => 'Its Fez delivery has not been booked, so do not book it if the parcel should stay with you.',
+            ! $this->providerOrderNo => 'Its Fez booking is unconfirmed. Open the order and refresh the delivery status before deciding what to do.',
+            in_array($this->status, self::CANCELLABLE_STATUSES, true) => 'Its Fez delivery is still active. Open the order and cancel it if the parcel should not go out.',
+            default => 'Fez already has the parcel. Contact Fez if it should come back.',
+        };
+    }
+
     public function customerStatus(): string
     {
         return match ($this->status) {
             'AWAITING_FEZ_PAYMENT', 'BOOKING_FAILED', 'BOOKING_UNCERTAIN' => 'The shop is arranging delivery.',
+            'NEEDS_ATTENTION' => 'There is a delay with your delivery. Please contact the shop if you need help.',
             'NOT_BOOKED' => 'Delivery has not been booked yet.',
             'BOOKED', 'PENDING_PICKUP' => 'Delivery booked — waiting for pickup.',
             'PICKED_UP', 'DISPATCHED', 'IN_TRANSIT' => 'Your order is on its way.',

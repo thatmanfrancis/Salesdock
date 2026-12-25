@@ -38,6 +38,16 @@
                     <span>Enable opt-in recurring card renewals for the selected provider</span>
                 </label>
                 <p class="muted wide">Enable only after confirming that the provider account supports unattended recurring card charges. Flutterwave requires approval for NOAUTH token charges. Test card authorisation, cancellation and renewal in sandbox first. This does not opt existing merchants in.</p>
+                <label class="check wide">
+                    <input type="checkbox" name="card_form_enabled" value="1" @checked(old('card_form_enabled', $payment['card_form_enabled']))>
+                    <span>Collect subscription card details on SalesDock's own form (Flutterwave only)</span>
+                </label>
+                <p class="muted wide">Turn this on only after Flutterwave confirms that your PCI DSS certificate is accepted and direct card charge is enabled on this account. While it is off, shops pay on Flutterwave's page.</p>
+                <label class="check wide">
+                    <input type="checkbox" name="transfer_enabled" value="1" @checked(old('transfer_enabled', $payment['transfer_enabled']))>
+                    <span>Offer bank transfer as a second way to pay for a subscription</span>
+                </label>
+                <p class="muted wide">Each payment gets its own account number and is confirmed by the provider. Transfers never renew automatically. Bank transfer must be available on the provider account.</p>
                 <p class="muted wide">Flutterwave checkout: open Dashboard → Settings → Account settings and turn off “Enable Dashboard Payment Options”. Newer dashboards put this under Business preferences as “Disable preferred payment methods”; that override must also be off so each checkout's requested methods apply. SalesDock requests card-only software subscription payments. <a href="https://developer.flutterwave.com/docs/flutterwave-standard-1" target="_blank" rel="noopener">Provider setup instructions</a>.</p>
                 <p class="muted wide" style="margin:0">Added to online storefront checkout as a separate SalesDock fee. The saved order fee is allocated to SalesDock; delivery is excluded from its calculation. Verified in-store POS payments have no SalesDock transaction commission. Gateway processing fees remain separate.</p>
 
@@ -53,6 +63,10 @@
                 <label class="ui-field wide">
                     <span>Webhook secret hash {{ $payment['flutterwave']['has_secret_hash'] ? '(saved: '.$payment['flutterwave']['secret_hash_hint'].')' : '' }}</span>
                     <input type="password" name="flutterwave_secret_hash" value="" maxlength="255" placeholder="{{ $payment['flutterwave']['has_secret_hash'] ? 'Leave blank to keep current' : 'Same value as Flutterwave → Settings → Webhooks' }}" autocomplete="new-password">
+                </label>
+                <label class="ui-field wide">
+                    <span>Encryption key {{ $payment['flutterwave']['has_encryption_key'] ? '(saved: '.$payment['flutterwave']['encryption_key_hint'].')' : '' }}</span>
+                    <input type="password" name="flutterwave_encryption_key" value="" maxlength="24" placeholder="{{ $payment['flutterwave']['has_encryption_key'] ? 'Leave blank to keep current' : 'Flutterwave → Settings → API. Needed for the SalesDock card form' }}" autocomplete="new-password">
                 </label>
                 <p class="muted wide" style="margin:0">Webhook URL: <code>{{ $flutterwaveWebhook }}</code></p>
 
@@ -121,8 +135,49 @@
         </section>
 
         <section class="card">
-            <p class="kicker band">WhatsApp (Zoho SalesIQ)</p>
-            <p class="muted" style="margin-bottom:0.75rem">Powers signup OTP codes, low-stock alerts, and purchase-order WhatsApp sends. Create approved templates in Zoho/Meta first, then paste the IDs here. Leave secrets blank to keep saved values. Emails still send for every flow.</p>
+            <p class="kicker band">WhatsApp (Zoho CPaaS)</p>
+            <p class="muted" style="margin-bottom:0.75rem">Sends low-stock alerts to shop owners and purchase orders to suppliers. Connect a WhatsApp number and get both templates approved in Zoho CPaaS first. While this is on, it is used instead of SalesIQ for these messages. Emails still send.</p>
+            <form method="post" action="{{ route('admin.settings.cpaas') }}" data-busy class="contact-form">
+                @csrf
+                <label class="ui-field wide" style="display:flex;align-items:center;gap:0.5rem">
+                    <input type="checkbox" name="cpaas_enabled" value="1" @checked(old('cpaas_enabled', $cpaas['enabled']))>
+                    <span>Send WhatsApp messages through Zoho CPaaS</span>
+                </label>
+                <label class="ui-field wide">
+                    <span>API key {{ $cpaas['has_api_key'] ? '(saved: '.$cpaas['api_key_hint'].')' : '' }}</span>
+                    <input type="password" name="cpaas_api_key" value="" placeholder="{{ $cpaas['has_api_key'] ? 'Leave blank to keep current' : '' }}" autocomplete="new-password">
+                </label>
+                <label class="ui-field">
+                    <span>WhatsApp sender number</span>
+                    <input type="tel" name="cpaas_from_number" value="{{ old('cpaas_from_number', $cpaas['from_number']) }}" maxlength="40" placeholder="+234 800 000 0000">
+                </label>
+                <label class="ui-field">
+                    <span>Low-stock template alias</span>
+                    <input type="text" name="cpaas_restock_template" value="{{ old('cpaas_restock_template', $cpaas['restock_template']) }}" maxlength="100">
+                </label>
+                <label class="ui-field">
+                    <span>Purchase order template alias</span>
+                    <input type="text" name="cpaas_purchase_order_template" value="{{ old('cpaas_purchase_order_template', $cpaas['purchase_order_template']) }}" maxlength="100">
+                </label>
+                <div class="wide">
+                    <button type="submit" data-loading="Saving…"><span data-label>Save WhatsApp settings</span></button>
+                </div>
+            </form>
+            <form method="post" action="{{ route('admin.settings.cpaas.test') }}" data-busy class="contact-form" style="margin-top:1rem">
+                @csrf
+                <label class="ui-field">
+                    <span>Send a test low-stock alert to</span>
+                    <input type="tel" name="cpaas_test_phone" value="{{ old('cpaas_test_phone') }}" maxlength="40" placeholder="0803 000 0000" required>
+                </label>
+                <div class="wide">
+                    <button type="submit" class="ghost" data-loading="Sending…"><span data-label>Send test message</span></button>
+                </div>
+            </form>
+        </section>
+
+        <section class="card">
+            <p class="kicker band">WhatsApp (Zoho SalesIQ, older setup)</p>
+            <p class="muted" style="margin-bottom:0.75rem">Used for low-stock alerts and purchase orders only while Zoho CPaaS is off. Signup codes are sent by email. Create approved templates in Zoho/Meta first, then paste the IDs here. Leave secrets blank to keep saved values. Emails still send for every flow.</p>
             <form method="post" action="{{ route('admin.settings.whatsapp') }}" data-busy class="contact-form">
                 @csrf
                 <label class="ui-field wide" style="display:flex;align-items:center;gap:0.5rem">
@@ -171,7 +226,7 @@
                 </label>
                 <label class="ui-field">
                     <span>Purchase order template ID</span>
-                    <input type="text" name="purchase_order_template_id" value="{{ old('purchase_order_template_id', $zoho['purchase_order_template_id']) }}" placeholder="Optional — falls back to restock template">
+                    <input type="text" name="purchase_order_template_id" value="{{ old('purchase_order_template_id', $zoho['purchase_order_template_id']) }}" placeholder="Required for WhatsApp purchase orders">
                 </label>
                 <label class="ui-field wide">
                     <span>SalesIQ widget embed (optional)</span>

@@ -75,6 +75,24 @@ class BillingService
             ]);
     }
 
+    /** Money arrived that cannot be applied to the invoice: tell the shop once, and leave the subscription as it is. */
+    private function reviewTransfer(BillingInvoice $invoice, array $payment, bool $exact): string
+    {
+        $metadata = $invoice->billingMetadata ?? [];
+        $paymentId = (string) ($payment['id'] ?? $payment['tx_ref']);
+        if (! isset($metadata['reviewPayments'][$paymentId])) {
+            $metadata['reviewPayments'][$paymentId] = ['amount' => $payment['amount'], 'reference' => $payment['tx_ref'], 'receivedAt' => now()->toISOString()];
+            $invoice->forceFill(['billingMetadata' => $metadata])->save();
+            Log::warning('Subscription transfer needs review', ['invoice' => $invoice->invoiceNumber, 'payment' => $paymentId, 'amountMatches' => $exact]);
+            Notification::query()->create(['tenantId' => $invoice->tenantId, 'type' => 'SYSTEM', 'title' => 'Transfer needs review',
+                'message' => $exact ? 'We received a second payment for '.$invoice->invoiceNumber.'. Contact support to have it returned.'
+                    : 'Your transfer for '.$invoice->invoiceNumber.' did not match the amount due, so it was not applied. Contact support before paying again.',
+                'entityId' => $invoice->id, 'createdAt' => now()]);
+        }
+
+        return 'review';
+    }
+
     /**
      * Applies a gateway-verified payment to the invoice or storefront order it belongs to.
      * Returns what was settled, or null when the payment does not match (wrong reference, amount, currency or status).
@@ -89,14 +107,23 @@ class BillingService
         $invoice = BillingInvoice::query()->where('invoiceNumber', $reference)->first();
         if ($invoice) {
             $metadata = $invoice->billingMetadata ?? [];
-            if (! $gateway->confirms($payment, $reference, (float) $invoice->amount)
+            $exact = abs((float) ($payment['amount'] ?? 0) - (float) $invoice->amount) <= 0.009;
+            // Transfers count only for account numbers SalesDock issued for this invoice.
+            $issuedTransfer = ($payment['method'] ?? null) === 'TRANSFER'
+                && in_array($payment['tx_ref'] ?? null, $metadata['transferReferences'] ?? [], true);
+            if (! $gateway->confirms($payment, $reference, $exact ? (float) $invoice->amount : 0.0)
                 || (($metadata['provider'] ?? $gateway->name()) !== $gateway->name())
-                || ($payment['method'] ?? null) !== 'CARD'
-                || abs((float) ($payment['amount'] ?? 0) - (float) $invoice->amount) > 0.009) {
+                || (($payment['method'] ?? null) !== 'CARD' && ! $issuedTransfer)) {
                 return null;
             }
-            if ($invoice->status === 'PAID') {
-                return $invoice->gatewayRef === (string) ($payment['id'] ?? '') ? 'invoice' : null;
+            if ($invoice->status === 'PAID' && $invoice->gatewayRef === (string) ($payment['id'] ?? '')) {
+                return 'invoice';
+            }
+            if ($issuedTransfer && ($invoice->status === 'PAID' || ! $exact)) {
+                return $this->reviewTransfer($invoice, $payment, $exact);
+            }
+            if ($invoice->status === 'PAID' || ! $exact) {
+                return null;
             }
             $this->activatePaid($invoice, $payment);
 
@@ -107,6 +134,8 @@ class BillingService
         if ($order) {
             return DB::transaction(function () use ($order, $payment, $gateway, $sales, $reference): ?string {
                 $order = Order::query()->lockForUpdate()->findOrFail($order->id);
+                $sales->expirePosReservation($order);
+                $order->refresh();
                 $transaction = Transaction::query()->where('orderId', $order->id)->first();
                 $metadata = $transaction?->metadata ?? [];
                 if (! $gateway->confirms($payment, $reference, (float) $order->netAmount)
@@ -117,6 +146,17 @@ class BillingService
                         )), true)
                         || abs((float) $payment['amount'] - (float) $order->netAmount) > 0.009
                     ))) {
+                    if ($order->paymentVerificationRequired && $transaction
+                        && strtoupper($gateway->name()) === $transaction->gateway
+                        && $gateway->successful($payment['status'] ?? null)
+                        && ($payment['currency'] ?? null) === 'NGN'
+                        && in_array($payment['tx_ref'] ?? null, array_filter(array_merge([$metadata['providerReference'] ?? null], $metadata['previousReferences'] ?? [])), true)
+                        && abs((float) ($payment['amount'] ?? 0) - (float) $order->netAmount) > 0.009) {
+                        $metadata['needsReview'] = true;
+                        $metadata['reviewReason'] = 'Transfer amount differs from the bill. Reconcile before refunding, taking another payment or fulfilling.';
+                        $metadata['amountMismatches'][(string) $payment['id']] = ['amount' => $payment['amount'], 'currency' => $payment['currency']];
+                        $transaction->forceFill(['metadata' => $metadata])->save();
+                    }
                     Log::warning('Payment did not match order', ['order' => $reference, 'gateway' => $gateway->name()]);
 
                     return null;
@@ -150,6 +190,9 @@ class BillingService
                 }
                 if ($order->paymentVerificationRequired && in_array($payment['method'] ?? null, ['CARD', 'TRANSFER'], true)) {
                     $transaction?->forceFill(['method' => $payment['method']])->save();
+                }
+                if ($metadata['needsReview'] ?? false) {
+                    return 'review';
                 }
                 $sales->completePending($order, $gatewayRef, verified: true);
 

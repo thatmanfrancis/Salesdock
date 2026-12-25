@@ -17,6 +17,8 @@ class DeliveryAccount extends Model
 
     protected $guarded = [];
 
+    protected $hidden = ['userId', 'password', 'secretKey', 'authToken'];
+
     public $incrementing = false;
 
     protected $keyType = 'string';
@@ -56,5 +58,11 @@ class DeliveryAccount extends Model
     public function connected(): bool
     {
         return $this->enabled && filled($this->userId) && filled($this->password);
+    }
+
+    /** Customers only see Fez once the login has worked and Fez knows where to collect from. */
+    public function readyForCheckout(): bool
+    {
+        return $this->connected() && $this->status === 'CONNECTED' && filled($this->pickupAddress) && filled($this->pickupState);
     }
 }

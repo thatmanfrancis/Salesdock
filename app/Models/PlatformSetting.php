@@ -93,7 +93,9 @@ class PlatformSetting extends Model
      * @return array{
      *     provider: string,
      *     platform_split: float,
-     *     flutterwave: array{public_key: string, secret_key: string, secret_hash: string},
+     *     card_form_enabled: bool,
+     *     transfer_enabled: bool,
+     *     flutterwave: array{public_key: string, secret_key: string, secret_hash: string, encryption_key: string},
      *     paystack: array{public_key: string, secret_key: string}
      * }
      */
@@ -116,10 +118,13 @@ class PlatformSetting extends Model
             'provider' => $provider,
             'platform_split' => $split,
             'recurring_enabled' => (bool) ($saved['recurring_enabled'] ?? false),
+            'card_form_enabled' => (bool) ($saved['card_form_enabled'] ?? false),
+            'transfer_enabled' => (bool) ($saved['transfer_enabled'] ?? true),
             'flutterwave' => [
                 'public_key' => self::credential($fw['public_key'] ?? null, (string) config('services.flutterwave.public_key')),
                 'secret_key' => self::credential($fw['secret_key'] ?? null, (string) config('services.flutterwave.secret_key')),
                 'secret_hash' => self::credential($fw['secret_hash'] ?? null, (string) config('services.flutterwave.secret_hash')),
+                'encryption_key' => self::credential($fw['encryption_key'] ?? null, (string) config('services.flutterwave.encryption_key')),
             ],
             'paystack' => [
                 'public_key' => self::credential($ps['public_key'] ?? null, (string) config('services.paystack.public_key')),
@@ -146,12 +151,16 @@ class PlatformSetting extends Model
             'provider' => $payment['provider'],
             'platform_split_percent' => round($payment['platform_split'] * 100, 3),
             'recurring_enabled' => $payment['recurring_enabled'],
+            'card_form_enabled' => $payment['card_form_enabled'],
+            'transfer_enabled' => $payment['transfer_enabled'],
             'flutterwave' => [
                 'public_key' => $payment['flutterwave']['public_key'],
                 'secret_key_hint' => self::maskSecret($payment['flutterwave']['secret_key']),
                 'secret_hash_hint' => self::maskSecret($payment['flutterwave']['secret_hash']),
                 'has_secret_key' => $payment['flutterwave']['secret_key'] !== '',
                 'has_secret_hash' => $payment['flutterwave']['secret_hash'] !== '',
+                'encryption_key_hint' => self::maskSecret($payment['flutterwave']['encryption_key']),
+                'has_encryption_key' => $payment['flutterwave']['encryption_key'] !== '',
             ],
             'paystack' => [
                 'public_key' => $payment['paystack']['public_key'],
@@ -189,15 +198,71 @@ class PlatformSetting extends Model
             'provider' => $provider,
             'platform_split' => $split,
             'recurring_enabled' => (bool) ($input['recurring_enabled'] ?? $current['recurring_enabled'] ?? false),
+            'card_form_enabled' => (bool) ($input['card_form_enabled'] ?? $current['card_form_enabled'] ?? false),
+            'transfer_enabled' => (bool) ($input['transfer_enabled'] ?? $current['transfer_enabled'] ?? true),
             'flutterwave' => [
                 'public_key' => self::keepOrReplace($fwIn['public_key'] ?? null, (string) ($currentFw['public_key'] ?? '')),
                 'secret_key' => self::keepOrReplace($fwIn['secret_key'] ?? null, (string) ($currentFw['secret_key'] ?? '')),
                 'secret_hash' => self::keepOrReplace($fwIn['secret_hash'] ?? null, (string) ($currentFw['secret_hash'] ?? '')),
+                'encryption_key' => self::keepOrReplace($fwIn['encryption_key'] ?? null, (string) ($currentFw['encryption_key'] ?? '')),
             ],
             'paystack' => [
                 'public_key' => self::keepOrReplace($psIn['public_key'] ?? null, (string) ($currentPs['public_key'] ?? '')),
                 'secret_key' => self::keepOrReplace($psIn['secret_key'] ?? null, (string) ($currentPs['secret_key'] ?? '')),
             ],
+        ]);
+    }
+
+    /**
+     * Zoho CPaaS WhatsApp credentials, sender number and template aliases.
+     *
+     * @return array{enabled: bool, api_key: string, from_number: string, restock_template: string, purchase_order_template: string}
+     */
+    public static function zohoCpaas(): array
+    {
+        $saved = static::read('zohoCpaas');
+        $saved = is_array($saved) ? $saved : [];
+
+        return [
+            'enabled' => (bool) ($saved['enabled'] ?? config('services.zoho_cpaas.enabled', false)),
+            'api_key' => self::credential($saved['api_key'] ?? null, (string) config('services.zoho_cpaas.api_key')),
+            'from_number' => self::credential($saved['from_number'] ?? null, (string) config('services.zoho_cpaas.from_number')),
+            'restock_template' => self::credential($saved['restock_template'] ?? null, (string) config('services.zoho_cpaas.restock_template')),
+            'purchase_order_template' => self::credential($saved['purchase_order_template'] ?? null, (string) config('services.zoho_cpaas.purchase_order_template')),
+        ];
+    }
+
+    /**
+     * @return array{enabled: bool, api_key_hint: string, has_api_key: bool, from_number: string, restock_template: string, purchase_order_template: string}
+     */
+    public static function zohoCpaasForm(): array
+    {
+        $settings = static::zohoCpaas();
+
+        return [
+            'enabled' => $settings['enabled'],
+            'api_key_hint' => self::maskSecret($settings['api_key']),
+            'has_api_key' => $settings['api_key'] !== '',
+            'from_number' => $settings['from_number'],
+            'restock_template' => $settings['restock_template'],
+            'purchase_order_template' => $settings['purchase_order_template'],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     */
+    public static function writeZohoCpaas(array $input): void
+    {
+        $current = static::read('zohoCpaas');
+        $current = is_array($current) ? $current : [];
+
+        static::write('zohoCpaas', [
+            'enabled' => (bool) ($input['enabled'] ?? false),
+            'api_key' => self::keepOrReplace($input['api_key'] ?? null, (string) ($current['api_key'] ?? '')),
+            'from_number' => self::keepOrReplace($input['from_number'] ?? null, (string) ($current['from_number'] ?? '')),
+            'restock_template' => self::keepOrReplace($input['restock_template'] ?? null, (string) ($current['restock_template'] ?? '')),
+            'purchase_order_template' => self::keepOrReplace($input['purchase_order_template'] ?? null, (string) ($current['purchase_order_template'] ?? '')),
         ]);
     }
 

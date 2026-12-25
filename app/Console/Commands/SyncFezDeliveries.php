@@ -17,7 +17,7 @@ class SyncFezDeliveries extends Command
         $count = 0;
         Delivery::query()
             ->where('provider', 'FEZ')
-            ->whereNotNull('providerOrderNo')
+            ->where(fn ($query) => $query->whereNotNull('providerOrderNo')->orWhereIn('status', ['BOOKING', 'BOOKING_UNCERTAIN']))
             ->whereNotIn('status', ['DELIVERED', 'CANCELLED', 'RETURNED'])
             ->orderBy('updatedAt')
             ->limit(100)

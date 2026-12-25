@@ -48,6 +48,14 @@ class PosPaymentController extends MerchantController
         return redirect()->route('pos.payments.show', $order);
     }
 
+    public function collect(Order $order, PosPayments $payments): RedirectResponse
+    {
+        $this->guard($order);
+        $payments->collect($order, $this->user()->id);
+
+        return redirect()->route('pos.payments.show', $order)->with('status', 'Goods marked as collected.');
+    }
+
     public function status(Order $order): JsonResponse
     {
         $this->guard($order);

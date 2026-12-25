@@ -13,9 +13,10 @@ class PosPayments
 {
     public function __construct(private PaymentManager $payments, private BillingService $billing, private SaleRecorder $sales) {}
 
-    public function assertReady(string $tenantId): void
+    public function assertReady(string $tenantId, ?Tenant $tenant = null): void
     {
-        $gateway = $this->payments->active();
+        $tenant ??= Tenant::query()->findOrFail($tenantId);
+        $gateway = $this->payments->forPos($tenant);
         $store = StorefrontConfig::query()->where('tenantId', $tenantId)->first();
         if (! $gateway->ready() || ! $store?->{$gateway->subaccountColumn()}) {
             throw ValidationException::withMessages(['payment' => 'Connect a collection bank account in Settings → Payments before using verified checkout.']);
@@ -27,6 +28,7 @@ class PosPayments
 
     public function start(Order $order): string
     {
+        $this->sales->expirePosReservation($order);
         $transaction = Transaction::query()->where('orderId', $order->id)->firstOrFail();
         $gateway = $this->payments->driver(strtolower($transaction->gateway));
         $store = StorefrontConfig::query()->where('tenantId', $order->tenantId)->first();
@@ -59,6 +61,19 @@ class PosPayments
 
         try {
             $tenant = Tenant::query()->findOrFail($order->tenantId);
+            if ($transaction->method === 'TRANSFER') {
+                $account = $gateway->transferAccount([
+                    'reference' => $attempt['providerReference'], 'amount' => (float) $order->netAmount,
+                    'email' => $order->customerEmail ?: $tenant->email,
+                    'name' => $order->customerName ?: $tenant->name,
+                    'subaccountId' => $store->{$gateway->subaccountColumn()},
+                    'expiresAt' => $attempt['reservationExpiresAt'] ?? now()->addMinutes(SaleRecorder::POS_RESERVATION_MINUTES)->toIso8601String(),
+                ]);
+                $url = route('pos.payments.show', $order);
+                $this->updateAttempt($transaction, ['checkoutState' => 'READY', 'checkoutUrl' => $url, 'transferAccount' => $account, 'lastError' => null]);
+
+                return $url;
+            }
             $url = $gateway->checkoutLink([
                 'reference' => $order->paymentRef,
                 'attemptReference' => $attempt['providerReference'],
@@ -100,12 +115,30 @@ class PosPayments
                     return;
                 }
                 $current['previousReferences'][] = $current['providerReference'];
-                unset($current['providerReference'], $current['checkoutUrl']);
+                unset($current['providerReference'], $current['checkoutUrl'], $current['transferAccount']);
                 $current['checkoutState'] = 'FAILED';
                 $transaction->forceFill(['status' => 'FAILED', 'metadata' => $current])->save();
             });
         }
         $this->updateAttempt($transaction, ['lastCheckedAt' => now()->toIso8601String(), 'lastError' => null]);
+    }
+
+    public function collect(Order $order, string $cashierId): void
+    {
+        DB::transaction(function () use ($order, $cashierId): void {
+            $order = Order::query()->lockForUpdate()->findOrFail($order->id);
+            $transaction = Transaction::query()->where('orderId', $order->id)->lockForUpdate()->firstOrFail();
+            $metadata = $transaction->metadata ?? [];
+            if ($order->status !== 'COMPLETED' || $transaction->status !== 'SUCCESS' || ($metadata['needsReview'] ?? false)) {
+                throw ValidationException::withMessages(['payment' => 'Confirm and reconcile payment before handing over goods.']);
+            }
+            if (! empty($metadata['collectedAt'])) {
+                return;
+            }
+            $metadata['collectedAt'] = now()->toIso8601String();
+            $metadata['collectedBy'] = $cashierId;
+            $transaction->forceFill(['metadata' => $metadata])->save();
+        });
     }
 
     private function updateAttempt(Transaction $transaction, array $changes): void

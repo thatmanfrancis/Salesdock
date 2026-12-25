@@ -27,10 +27,13 @@ use App\Models\User;
 use App\Models\WebhookEvent;
 use App\Services\CatalogueImport;
 use App\Services\TenantEraser;
+use App\Services\ZohoCpaas;
 use App\Support\AuthMail;
 use App\Support\CatalogueCategories;
 use App\Support\CatalogueCsv;
 use App\Support\Password;
+use App\Support\PhoneNumber;
+use Closure;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -1635,6 +1638,7 @@ class PlatformController extends MerchantController
             'notifyEmails' => PlatformSetting::adminNotifyEmails(),
             'contact' => PlatformSetting::supportContact(),
             'payment' => PlatformSetting::paymentForm(),
+            'cpaas' => PlatformSetting::zohoCpaasForm(),
             'zoho' => PlatformSetting::zohoWhatsAppForm(),
             'googleAnalyticsId' => PlatformSetting::googleAnalyticsId(),
             'flutterwaveWebhook' => route('billing.webhook'),
@@ -1642,7 +1646,7 @@ class PlatformController extends MerchantController
             'delivery' => PlatformSetting::delivery(),
             'fezWebhook' => route('delivery.webhook'),
             'deliveryAccounts' => DeliveryAccount::query()->count(),
-            'deliveryAttention' => Delivery::query()->whereIn('status', ['AWAITING_FEZ_PAYMENT', 'BOOKING_FAILED', 'BOOKING_UNCERTAIN'])->count(),
+            'deliveryAttention' => Delivery::query()->whereIn('status', Delivery::ATTENTION_STATUSES)->count(),
         ]);
     }
 
@@ -1657,6 +1661,75 @@ class PlatformController extends MerchantController
         PlatformSetting::writeGoogleAnalytics($data['measurement_id'] ?? null);
 
         return back()->with('status', 'Analytics settings saved.');
+    }
+
+    public function updateZohoCpaas(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'cpaas_enabled' => ['nullable', 'boolean'],
+            'cpaas_api_key' => ['nullable', 'string', 'max:1000'],
+            'cpaas_from_number' => ['nullable', 'string', 'max:40', $this->whatsAppNumberRule()],
+            'cpaas_restock_template' => ['nullable', 'string', 'max:100', 'regex:/^\S+$/'],
+            'cpaas_purchase_order_template' => ['nullable', 'string', 'max:100', 'regex:/^\S+$/'],
+        ]);
+
+        $current = PlatformSetting::zohoCpaas();
+        if ($request->boolean('cpaas_enabled')) {
+            $missing = [];
+            if (blank($data['cpaas_api_key'] ?? null) && $current['api_key'] === '') {
+                $missing['cpaas_api_key'] = 'Add the CPaaS API key before turning WhatsApp on.';
+            }
+            if (blank($data['cpaas_from_number'] ?? null) && $current['from_number'] === '') {
+                $missing['cpaas_from_number'] = 'Add the WhatsApp sender number before turning WhatsApp on.';
+            }
+            if ($missing !== []) {
+                return back()->withErrors($missing)->withInput($request->except('cpaas_api_key'));
+            }
+        }
+
+        PlatformSetting::writeZohoCpaas([
+            'enabled' => $request->boolean('cpaas_enabled'),
+            'api_key' => $data['cpaas_api_key'] ?? null,
+            'from_number' => $data['cpaas_from_number'] ?? null,
+            'restock_template' => $data['cpaas_restock_template'] ?? null,
+            'purchase_order_template' => $data['cpaas_purchase_order_template'] ?? null,
+        ]);
+
+        return back()->with('status', 'WhatsApp settings saved.');
+    }
+
+    public function testZohoCpaas(Request $request, ZohoCpaas $cpaas): RedirectResponse
+    {
+        $data = $request->validate([
+            'cpaas_test_phone' => ['required', 'string', 'max:40', $this->whatsAppNumberRule()],
+        ]);
+        if (! $cpaas->enabled()) {
+            return back()->withErrors(['cpaas_test_phone' => 'Turn on WhatsApp through Zoho CPaaS and save before sending a test.'])->withInput();
+        }
+
+        $accepted = $cpaas->sendTemplate($data['cpaas_test_phone'], PlatformSetting::zohoCpaas()['restock_template'], [
+            'shop' => 'Test shop',
+            'supplier' => 'Test supplier',
+            'product' => 'Test product',
+            'stock' => '2',
+            'threshold' => '5',
+            'order_ref' => 'TEST',
+            'status' => 'is down to 2',
+        ], 'settings-test');
+        if (! $accepted) {
+            return back()->withErrors(['cpaas_test_phone' => 'Zoho did not accept the test message. Check the API key, sender number and low-stock template name.'])->withInput();
+        }
+
+        return back()->with('status', 'Zoho accepted the test message. If it does not arrive in a few minutes, check the WhatsApp logs in Zoho CPaaS.');
+    }
+
+    private function whatsAppNumberRule(): Closure
+    {
+        return function (string $attribute, mixed $value, Closure $fail): void {
+            if (PhoneNumber::e164((string) $value) === null) {
+                $fail('Enter a valid WhatsApp number, such as 0803 000 0000.');
+            }
+        };
     }
 
     public function updateZohoWhatsApp(Request $request)
@@ -1702,21 +1775,32 @@ class PlatformController extends MerchantController
             'provider' => ['required', 'in:flutterwave,paystack'],
             'platform_split_percent' => ['required', 'numeric', 'min:0', 'max:50'],
             'recurring_enabled' => ['nullable', 'boolean'],
+            'card_form_enabled' => ['nullable', 'boolean'],
+            'transfer_enabled' => ['nullable', 'boolean'],
             'flutterwave_public_key' => ['nullable', 'string', 'max:255'],
             'flutterwave_secret_key' => ['nullable', 'string', 'max:255'],
             'flutterwave_secret_hash' => ['nullable', 'string', 'max:255'],
+            'flutterwave_encryption_key' => ['nullable', 'string', 'size:24'],
             'paystack_public_key' => ['nullable', 'string', 'max:255'],
             'paystack_secret_key' => ['nullable', 'string', 'max:255'],
         ]);
+        if ($request->boolean('card_form_enabled')
+            && ($data['provider'] !== 'flutterwave' || (blank($data['flutterwave_encryption_key'] ?? null) && PlatformSetting::payment()['flutterwave']['encryption_key'] === ''))) {
+            return back()->withErrors(['card_form_enabled' => 'The SalesDock card form needs Flutterwave as the provider and its encryption key.'])
+                ->withInput($request->except(['flutterwave_secret_key', 'flutterwave_secret_hash', 'flutterwave_encryption_key', 'paystack_secret_key']));
+        }
 
         PlatformSetting::writePayment([
             'provider' => $data['provider'],
             'platform_split' => ((float) $data['platform_split_percent']) / 100,
             'recurring_enabled' => $request->boolean('recurring_enabled'),
+            'card_form_enabled' => $request->boolean('card_form_enabled'),
+            'transfer_enabled' => $request->boolean('transfer_enabled'),
             'flutterwave' => [
                 'public_key' => $data['flutterwave_public_key'] ?? null,
                 'secret_key' => $data['flutterwave_secret_key'] ?? null,
                 'secret_hash' => $data['flutterwave_secret_hash'] ?? null,
+                'encryption_key' => $data['flutterwave_encryption_key'] ?? null,
             ],
             'paystack' => [
                 'public_key' => $data['paystack_public_key'] ?? null,

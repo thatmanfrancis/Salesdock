@@ -145,6 +145,24 @@ class Paystack implements PaymentGateway
         ]);
     }
 
+    public function transferAccount(array $payment): array
+    {
+        $data = $this->request('post', '/charge', array_merge([
+            'email' => $payment['email'],
+            'amount' => (int) round($payment['amount'] * 100),
+            'currency' => 'NGN', 'reference' => $payment['reference'],
+            'bank_transfer' => ['account_expires_at' => $payment['expiresAt']],
+        ], empty($payment['subaccountId']) ? [] : ['subaccount' => $payment['subaccountId'], 'transaction_charge' => 0]))['data'] ?? [];
+        if (($data['reference'] ?? null) !== $payment['reference'] || empty($data['account_number']) || empty($data['bank']['name'])) {
+            throw new RuntimeException('Paystack did not return matching transfer account details. Check payment status before retrying.');
+        }
+
+        return [
+            'accountNumber' => (string) $data['account_number'], 'bankName' => (string) $data['bank']['name'],
+            'accountName' => (string) ($data['account_name'] ?? ''), 'expiresAt' => $data['account_expires_at'] ?? null,
+        ];
+    }
+
     public function checkoutLink(array $payment): string
     {
         $payload = [
@@ -188,13 +206,15 @@ class Paystack implements PaymentGateway
         return $link;
     }
 
-    public function chargeAuthorization(array $payment): void
+    public function chargeAuthorization(array $payment): ?string
     {
         $this->request('post', '/transaction/charge_authorization', [
             'authorization_code' => $payment['token'], 'email' => $payment['email'],
             'amount' => (int) round($payment['amount'] * 100),
             'currency' => 'NGN', 'reference' => $payment['reference'],
         ]);
+
+        return null;
     }
 
     public function verifyTransaction(string $transactionId): array

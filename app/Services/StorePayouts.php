@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Contracts\PaymentGateway;
 use App\Models\PlatformSetting;
 use App\Models\StorefrontConfig;
 use App\Models\Tenant;
@@ -17,9 +18,9 @@ class StorePayouts
 {
     public function __construct(private PaymentManager $payments) {}
 
-    public function resolveAccount(string $bankCode, string $accountNumber): string
+    public function resolveAccount(string $bankCode, string $accountNumber, ?PaymentGateway $gateway = null): string
     {
-        $gateway = $this->payments->active();
+        $gateway ??= $this->payments->active();
         if (! preg_match('/^[0-9]{10}$/', $accountNumber)) {
             throw new RuntimeException('Enter a valid 10-digit Nigerian account number.');
         }
@@ -54,9 +55,9 @@ class StorePayouts
      *
      * @param  array{bankCode: string, bankAccount: string, accountName?: ?string, bankName?: ?string}  $details
      */
-    public function sync(Tenant $tenant, StorefrontConfig $store, array $details): StorefrontConfig
+    public function sync(Tenant $tenant, StorefrontConfig $store, array $details, ?PaymentGateway $gateway = null): StorefrontConfig
     {
-        $gateway = $this->payments->active();
+        $gateway ??= $this->payments->active();
         $bankCode = trim((string) $details['bankCode']);
         $accountNumber = trim((string) $details['bankAccount']);
         if (! preg_match('/^[0-9]{10}$/', $accountNumber)) {
@@ -69,7 +70,7 @@ class StorePayouts
             throw new RuntimeException('Choose a bank from the list.');
         }
 
-        $accountName = $this->resolveAccount($bankCode, $accountNumber);
+        $accountName = $this->resolveAccount($bankCode, $accountNumber, $gateway);
 
         $store->fill([
             'storeName' => $store->storeName ?: $tenant->name,

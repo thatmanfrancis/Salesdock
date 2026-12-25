@@ -17,7 +17,7 @@
 <body class="storefront" style="--green: {{ $config->accentColor ?? '#16a34a' }}">
     <div class="sf-platform">
         <a href="{{ url('/') }}" class="sf-platform-brand">
-            <img src="{{ asset('SalesDock.svg') }}" alt="SalesDock" width="40" height="40">
+            <img src="{{ asset('salesdock-logo.png') }}" alt="SalesDock">
             <span>SalesDock</span>
         </a>
         <span class="sf-platform-note">Secure checkout · Powered by SalesDock</span>
