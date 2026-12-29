@@ -22,7 +22,7 @@
     <label class="backdrop" for="nav-open"></label>
     <aside>
         <div class="brand">
-            <a href="{{ url('/dashboard') }}"><img src="{{ asset('salesdock-logo.svg') }}" alt="SalesDock"></a>
+            <a href="{{ auth()->user()->homePath() }}"><img src="{{ asset('salesdock-logo.svg') }}" alt="SalesDock"></a>
             <label class="collapse" title="Collapse">
                 <input id="nav-collapse" type="checkbox">
                 ‹
@@ -70,12 +70,12 @@
             <div class="who">
                 <strong>{{ auth()->user()->name }}</strong>
                 <span class="bar">|</span>
-                <span>{{ $roleName ?? '' }}</span>
+                <span>{{ !empty($openShop) ? 'SalesDock admin' : ($roleName ?? '') }}</span>
             </div>
             <div class="actions">
                 @if (!empty($bell))
                     @include('partials.bell')
-                @else
+                @elseif (($role ?? '') !== 'SUPER_ADMIN')
                     <a href="{{ route('notifications') }}" aria-label="Notifications">@include('partials.icon', ['name' => '/notifications'])</a>
                 @endif
                 <a href="{{ route('profile') }}">Profile</a>
@@ -86,7 +86,15 @@
             </div>
         </header>
         @include('partials.crumbs')
-        @if (!empty($paywallLocked))
+        @if (!empty($openShop))
+            <div class="banner open-shop-bar" role="status">
+                <span>You are in <strong>{{ $openShop->name }}</strong> as a SalesDock admin. Changes are real, and the shop can see them.@if (!empty($outsidePlan)) This shop's plan does not include this page, so its own staff cannot open it.@endif</span>
+                <form method="post" action="{{ route('admin.open-shop.leave') }}">
+                    @csrf
+                    <button type="submit">Leave shop</button>
+                </form>
+            </div>
+        @elseif (!empty($paywallLocked))
             <div class="banner">
                 <span>Your workspace is in preview. Choose a plan to unlock selling, inventory, and staff tools.</span>
                 <a href="{{ route('billing') }}">Choose a plan</a>
@@ -241,7 +249,7 @@
     </script>
 
     {{-- Support float button (hidden on the support pages themselves) --}}
-    @unless (request()->routeIs('support', 'support.show') || ($role ?? '') === 'SUPER_ADMIN')
+    @unless (request()->routeIs('support', 'support.show') || ($role ?? '') === 'SUPER_ADMIN' || !empty($openShop))
     <div id="support-float" class="support-float">
         <button type="button" id="support-float-btn" aria-label="Open support" title="Support">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>

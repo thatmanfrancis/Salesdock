@@ -17,6 +17,7 @@ use App\Services\BillingService;
 use App\Services\DeliveryBooking;
 use App\Services\FezDelivery;
 use App\Services\OnlineReservations;
+use App\Services\OrderEmails;
 use App\Services\PaymentManager;
 use App\Services\SaleRecorder;
 use App\Services\StoreCart;
@@ -26,6 +27,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
@@ -362,7 +364,7 @@ class StorefrontController extends Controller
         if ($data['method'] === 'TRANSFER') {
             Notification::query()->create([
                 'tenantId' => $tenant->id, 'type' => 'NEW_ORDER', 'title' => 'New online order: check for a transfer',
-                'message' => "{$order->customerName} ordered ₦".number_format((float) $order->netAmount, 2)." by bank transfer, reference {$order->paymentRef}. Confirm the payment within ".OnlineReservations::HOURS.' hours or the order is cancelled.',
+                'message' => "{$order->customerName} ordered ₦".number_format((float) $order->netAmount, 2)." by bank transfer, order {$order->paymentRef}. You will be told when they send a payment screenshot. Without one, the order is cancelled after ".OnlineReservations::HOURS.' hours.',
                 'entityId' => $order->id, 'createdAt' => now(),
             ]);
         }
@@ -370,6 +372,8 @@ class StorefrontController extends Controller
         if ($data['method'] === 'CARD' && $gateway->ready()) {
             return redirect()->route('store.pay', ['slug' => $slug, 'ref' => $order->paymentRef]);
         }
+
+        OrderEmails::placed($order);
 
         return redirect()->route('store.order', ['slug' => $slug, 'ref' => $order->paymentRef]);
     }
@@ -450,15 +454,57 @@ class StorefrontController extends Controller
             ->get()
             ->keyBy('id');
 
+        $transaction = Transaction::query()->where('orderId', $order->id)->first();
+
         return $this->storeView('store.order', $tenant, $config, [
             'order' => $order,
-            'paidByCard' => Transaction::query()->where('orderId', $order->id)->where('method', 'CARD')->exists(),
+            'paidByCard' => $transaction?->method === 'CARD',
             'takesCard' => $this->takesCard($gateway, $config),
+            'canSendProof' => $this->paysByTransfer($order, $transaction, $gateway, $config),
+            'proofSent' => isset($transaction?->metadata['paymentProof']),
             'items' => $items,
             'products' => $products,
             'delivery' => Delivery::query()->where('orderId', $order->id)->first(),
-            'releasedUnpaid' => OnlineReservations::wasReleased($order, Transaction::query()->where('orderId', $order->id)->first()),
+            'releasedUnpaid' => OnlineReservations::wasReleased($order, $transaction),
         ]);
+    }
+
+    public function sendPaymentProof(Request $request, string $slug, string $ref, PaymentManager $payments, OnlineReservations $reservations): RedirectResponse
+    {
+        [$tenant, $config] = $this->store($slug, true);
+        $order = Order::query()->where('tenantId', $tenant->id)->where('paymentRef', $ref)->firstOrFail();
+        $transaction = Transaction::query()->where('orderId', $order->id)->first();
+        if (! $this->paysByTransfer($order, $transaction, $payments->active(), $config)) {
+            throw ValidationException::withMessages(['proof' => 'This order is no longer waiting for a payment.']);
+        }
+        $request->validate(['proof' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120']], [
+            'proof.required' => 'Choose a screenshot of your payment first.',
+            'proof.uploaded' => 'That file could not be uploaded. Choose one smaller than 5 MB.',
+            'proof.mimes' => 'Send a JPG, PNG or WebP picture, or a PDF receipt.',
+            'proof.max' => 'That file is too big. Choose one smaller than 5 MB.',
+        ]);
+
+        $path = $request->file('proof')->store('payment-proofs/'.$tenant->id, 'local');
+        if (! $path) {
+            throw ValidationException::withMessages(['proof' => 'We could not save your screenshot. Please try again.']);
+        }
+        try {
+            $previous = $reservations->recordProof($order, $path);
+        } catch (\Throwable $exception) {
+            Storage::disk('local')->delete($path);
+            throw $exception;
+        }
+        if ($previous) {
+            Storage::disk('local')->delete($previous);
+        }
+
+        return redirect()->route('store.order', [$slug, $ref]);
+    }
+
+    private function paysByTransfer(Order $order, ?Transaction $transaction, PaymentGateway $gateway, StorefrontConfig $config): bool
+    {
+        return filled($config->bankAccount) && OnlineReservations::awaitsTransfer($order, $transaction)
+            && ($transaction->method === 'TRANSFER' || ! $this->takesCard($gateway, $config));
     }
 
     private function takesCard(PaymentGateway $gateway, StorefrontConfig $config): bool

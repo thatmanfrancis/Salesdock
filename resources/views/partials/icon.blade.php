@@ -26,6 +26,7 @@
         '/billing' => 'credit-card',
         '/admin' => 'squares-four',
         '/admin/tenants' => 'buildings',
+        '/admin/orders' => 'receipt',
         '/admin/registrations' => 'clipboard-text',
         '/admin/subscriptions' => 'repeat',
         '/admin/billing' => 'credit-card',

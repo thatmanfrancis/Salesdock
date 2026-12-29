@@ -188,7 +188,7 @@ class LoginController extends Controller
             return redirect()->route('welcome-back');
         }
 
-        return redirect()->intended($user->homePath());
+        return redirect($user->landingUrl($request->session()->pull('url.intended')));
     }
 
     public function destroy(Request $request)

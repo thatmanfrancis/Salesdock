@@ -6,6 +6,7 @@ use App\Models\Tenant;
 use App\Models\TenantRegistration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 
 class TenantEraser
 {
@@ -100,6 +101,8 @@ class TenantEraser
                 TenantRegistration::query()->whereIn(DB::raw('lower(email)'), $emails->all())->delete();
             }
         });
+
+        Storage::disk('local')->deleteDirectory('payment-proofs/'.$id);
     }
 
     private function endSessions(string $tenantId): void

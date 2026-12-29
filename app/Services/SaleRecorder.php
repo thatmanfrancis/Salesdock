@@ -364,7 +364,10 @@ class SaleRecorder
                 }
             }
 
-            return $order->refresh();
+            $order->refresh();
+            DB::afterCommit(fn () => OrderEmails::paid($order));
+
+            return $order;
         });
     }
 

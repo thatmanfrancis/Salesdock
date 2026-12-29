@@ -12,7 +12,8 @@ use Illuminate\Validation\ValidationException;
 use Throwable;
 
 /**
- * Storefront orders hold stock while they wait for payment. Unpaid ones give it back after a day.
+ * Storefront orders hold stock while they wait for payment. Unpaid ones give it back after a day,
+ * unless the customer has sent a payment screenshot. Then the shop decides.
  */
 class OnlineReservations
 {
@@ -40,6 +41,44 @@ class OnlineReservations
             $metadata['onlineAttempts'][] = ['gateway' => $gateway, 'reference' => $reference, 'at' => now()->toIso8601String()];
             $transaction->forceFill(['metadata' => $metadata])->save();
         });
+    }
+
+    /**
+     * Keep the customer's payment screenshot with the order and tell the shop to check it.
+     *
+     * @return ?string The earlier screenshot this one replaces.
+     */
+    public function recordProof(Order $order, string $path): ?string
+    {
+        return DB::transaction(function () use ($order, $path): ?string {
+            $order = Order::query()->lockForUpdate()->findOrFail($order->id);
+            $transaction = Transaction::query()->where('orderId', $order->id)->lockForUpdate()->first();
+            if (! self::awaitsTransfer($order, $transaction)) {
+                throw ValidationException::withMessages(['proof' => 'This order is no longer waiting for a payment.']);
+            }
+            $metadata = $transaction->metadata ?? [];
+            $previous = $metadata['paymentProof']['path'] ?? null;
+            $metadata['paymentProof'] = ['path' => $path, 'uploadedAt' => now()->toIso8601String()];
+            $transaction->forceFill(['metadata' => $metadata])->save();
+            Notification::query()->create([
+                'tenantId' => $order->tenantId, 'type' => 'NEW_ORDER', 'title' => 'Payment screenshot to check',
+                'message' => "{$order->customerName} sent a payment screenshot for order {$order->paymentRef}, ₦".number_format((float) $order->netAmount, 2).'. '
+                    .($order->status === 'CANCELLED'
+                        ? 'The order was already cancelled for late payment. If the money is in your account, reopen the order and complete it.'
+                        : 'Check that the money is in your account, then confirm the order.'),
+                'entityId' => $order->id, 'createdAt' => now(),
+            ]);
+
+            return $previous;
+        });
+    }
+
+    /** Whether the shop still has to confirm this order's payment by hand. */
+    public static function awaitsTransfer(Order $order, ?Transaction $transaction): bool
+    {
+        return $order->channel === 'ONLINE' && ! $order->paymentVerificationRequired && $transaction
+            && $transaction->status !== 'SUCCESS'
+            && (in_array($order->status, ['PENDING', 'RESERVED'], true) || self::wasReleased($order, $transaction));
     }
 
     /** @return 'paid'|'waiting'|'released'|'skipped' */
@@ -107,6 +146,7 @@ class OnlineReservations
         return $order->channel === 'ONLINE' && $order->status === 'PENDING' && ! $order->paymentVerificationRequired
             && $transaction?->status !== 'SUCCESS'
             && ! ($transaction?->metadata['needsReview'] ?? false)
+            && ! isset($transaction?->metadata['paymentProof'])
             && ($since ? now()->parse($since) : $order->createdAt)->lte(now()->subHours(self::HOURS));
     }
 

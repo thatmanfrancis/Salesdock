@@ -49,6 +49,9 @@
                 <span class="badge {{ $tone[$tenant->approvalStatus] ?? 'draft' }}">{{ $approval[$tenant->approvalStatus] ?? $tenant->approvalStatus }}</span>
             @endif
             <div class="head-actions">
+                @unless ($tenant->trashed())
+                    @include('partials.open-shop', ['shop' => $tenant->id, 'label' => 'Open shop'])
+                @endunless
                 @if ($tenant->trashed())
                     <button type="button" data-ask data-url="{{ route('admin.tenants.restore', $tenant) }}" data-method="POST" data-title="Restore shop" data-copy="Restore {{ $tenant->name }}? The shop, its storefront and every login come back exactly as they were." data-label="Restore" data-loading="Restoring…">Restore</button>
                     <button type="button" class="quiet" data-ask data-url="{{ route('admin.tenants.erase', $tenant) }}" data-method="DELETE" data-title="Delete permanently" data-copy="Erase {{ $tenant->name }} for good? Products, orders, customers, staff, invoices and every other record are removed. This cannot be undone." data-label="Delete permanently" data-loading="Erasing…" data-tone="danger">Delete permanently</button>
@@ -236,7 +239,7 @@
                 <section class="card">
                     <p class="kicker">Usage</p>
                     <div class="info-row"><span>Users</span><strong>{{ number_format($tenant->usersCount) }}</strong></div>
-                    <div class="info-row"><span>Orders</span><strong>{{ number_format($tenant->ordersCount) }}</strong></div>
+                    <div class="info-row"><span>Orders</span><strong><a href="{{ route('admin.orders', ['shop' => $tenant->id]) }}">{{ number_format($tenant->ordersCount) }}</a></strong></div>
                     <div class="info-row"><span>Products</span><strong>{{ number_format($tenant->productsCount) }}</strong></div>
                     <div class="info-row"><span>Suppliers</span><strong>{{ number_format($suppliers->where('isActive', true)->count()) }}</strong></div>
                 </section>

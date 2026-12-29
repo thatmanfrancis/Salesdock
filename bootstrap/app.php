@@ -4,6 +4,7 @@ use App\Http\Middleware\EnsureAwayCheckIn;
 use App\Http\Middleware\EnsureReviewer;
 use App\Http\Middleware\EnsureSuperAdmin;
 use App\Http\Middleware\ShareWorkspace;
+use App\Http\Middleware\WorkInOpenShop;
 use App\Models\User;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -20,6 +21,7 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->alias([
             'reviewer' => EnsureReviewer::class,
+            'open-shop' => WorkInOpenShop::class,
             'workspace' => ShareWorkspace::class,
             'super' => EnsureSuperAdmin::class,
             'away' => EnsureAwayCheckIn::class,

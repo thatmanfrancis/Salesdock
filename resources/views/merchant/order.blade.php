@@ -1,5 +1,7 @@
 @extends('layouts.app')
 
+@use('App\Support\OrderTotals')
+
 @section('title', 'Order #'.$ref.' | SalesDock')
 
 @php
@@ -44,15 +46,13 @@
                         </tbody>
                     </table>
                     <div class="totals">
-                        <div><span>Subtotal</span><span>{{ $money($order->netAmount) }}</span></div>
-                        <div><span>VAT</span><span>{{ $money($order->taxAmount) }}</span></div>
-                        @if ((float) $order->discountAmount > 0)
-                            <div class="off"><span>Discount</span><span>−{{ $money($order->discountAmount) }}</span></div>
+                        @foreach (OrderTotals::lines($order) as $label => $amount)
+                            <div @class(['off' => $amount < 0])><span>{{ $label }}</span><span>{{ $amount < 0 ? '−' : '' }}{{ $money(abs($amount)) }}</span></div>
+                        @endforeach
+                        @if (OrderTotals::includedVat($order) > 0)
+                            <div><span>VAT included in prices</span><span>{{ $money(OrderTotals::includedVat($order)) }}</span></div>
                         @endif
-                        @if ((float) ($order->deliveryFee ?? 0) > 0)
-                            <div><span>Fez delivery</span><span>{{ $money($order->deliveryFee) }}</span></div>
-                        @endif
-                        <div class="grand"><span>Total</span><span>{{ $money($order->totalAmount) }}</span></div>
+                        <div class="grand"><span>Total</span><span>{{ $money($order->netAmount) }}</span></div>
                     </div>
                 </section>
 
@@ -68,6 +68,26 @@
                                 @if ($txn->metadata['needsReview'] ?? false)<span class="note ended">{{ $txn->metadata['reviewReason'] }}</span>@endif
                             </div>
                         @endforeach
+                    </section>
+                @endif
+
+                @php $proof = $transactions->first(fn ($txn) => isset($txn->metadata['paymentProof']))?->metadata['paymentProof']; @endphp
+                @if ($shop && $proof)
+                    <section class="card payment-proof">
+                        <p class="kicker">Payment screenshot</p>
+                        <p class="muted">Sent by the customer on {{ \Illuminate\Support\Carbon::parse($proof['uploadedAt'])->timezone('Africa/Lagos')->format('d M Y, H:i') }}. A screenshot can be edited, so check that <strong>{{ $money($order->netAmount) }}</strong> is in your account before you confirm.</p>
+                        @if (str_ends_with($proof['path'], '.pdf'))
+                            <a class="tool" href="{{ route('orders.payment-proof', $order) }}" target="_blank" rel="noopener">Open the PDF receipt</a>
+                        @else
+                            <a href="{{ route('orders.payment-proof', $order) }}" target="_blank" rel="noopener"><img src="{{ route('orders.payment-proof', $order) }}" alt="Payment screenshot from {{ $order->customerName }}"></a>
+                        @endif
+                        @if ($open && ! $order->paymentVerificationRequired)
+                            <form method="post" action="{{ route('orders.status', $order) }}">
+                                @csrf
+                                <input type="hidden" name="status" value="COMPLETED">
+                                <button type="submit">Payment received, confirm order</button>
+                            </form>
+                        @endif
                     </section>
                 @endif
 
@@ -219,7 +239,7 @@
                 <section class="card">
                     <p class="kicker">Summary</p>
                     <div class="info-row"><span>Items</span><strong>{{ $items->count() }}</strong></div>
-                    <div class="info-row grand"><span>Total</span><strong>{{ $money($order->totalAmount) }}</strong></div>
+                    <div class="info-row grand"><span>Total</span><strong>{{ $money($order->netAmount) }}</strong></div>
                 </section>
             </aside>
         </div>

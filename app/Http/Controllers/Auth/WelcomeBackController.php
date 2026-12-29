@@ -47,6 +47,6 @@ class WelcomeBackController extends Controller
 
         $request->session()->forget('away_prompt');
 
-        return redirect()->intended($user->homePath());
+        return redirect($user->landingUrl($request->session()->pull('url.intended')));
     }
 }

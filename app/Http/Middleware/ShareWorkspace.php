@@ -33,9 +33,10 @@ class ShareWorkspace
             ? Subscription::query()->with('plan')->where('tenantId', $user->tenantId)->first()
             : null;
         $features = $subscription?->features() ?? [];
+        $openShop = $request->attributes->get('open_shop');
         $status = $subscription?->status;
         $ended = (bool) $subscription?->hasEnded();
-        $blocked = ! ($subscription?->usesBasicAccess() ?? false) && ($ended || in_array($status, ['SUSPENDED', 'CANCELLED'], true));
+        $blocked = ! $openShop && ! ($subscription?->usesBasicAccess() ?? false) && ($ended || in_array($status, ['SUSPENDED', 'CANCELLED'], true));
         $allowedWhileBlocked = $request->routeIs('suspended', 'logout') || $request->is('billing', 'billing/*', 'support', 'support/*');
 
         if ($user && $role !== 'SUPER_ADMIN' && $blocked && ! $allowedWhileBlocked) {
@@ -49,6 +50,18 @@ class ShareWorkspace
         }
 
         $path = '/'.ltrim($request->path(), '/');
+        if ($role === 'SUPER_ADMIN' && $request->isMethod('GET') && ! $request->expectsJson() && ! Nav::allows($role, $path)) {
+            // Shop pages have nothing to show a SalesDock admin, so send them to their own home page instead of refusing.
+            return redirect()->route('admin.home');
+        }
+        $outsidePlan = false;
+        if ($openShop) {
+            // A SalesDock admin can use every page of an open shop, even ones its plan leaves out.
+            $outsidePlan = ! PlanFeatures::covers($path, $features)
+                || (bool) $subscription?->usesBasicAccess() && ! PlanFeatures::basicPath($path);
+            $features = PlanFeatures::everything();
+        }
+        view()->share(['openShop' => $openShop, 'outsidePlan' => $outsidePlan]);
         $bell = $user && $user->tenantId && $role !== 'CLIENT' ? Notices::preview($user) : null;
 
         if ($request->routeIs('suspended', 'unauthorized', 'not-eligible', 'logout')) {
@@ -64,11 +77,11 @@ class ShareWorkspace
         if ($user && ! in_array($role, ['SUPER_ADMIN', 'CLIENT'], true) && ! PlanFeatures::covers($path, $features)) {
             return redirect()->route('not-eligible');
         }
-        if ($user && ! in_array($role, ['SUPER_ADMIN', 'CLIENT'], true) && $subscription?->usesBasicAccess() && ! PlanFeatures::basicPath($path)) {
+        if ($user && ! in_array($role, ['SUPER_ADMIN', 'CLIENT'], true) && ! $openShop && $subscription?->usesBasicAccess() && ! PlanFeatures::basicPath($path)) {
             return redirect()->route('not-eligible');
         }
 
-        $needsPlan = $role !== 'SUPER_ADMIN' && $status === null;
+        $needsPlan = ! $openShop && $role !== 'SUPER_ADMIN' && $status === null;
         $onBilling = $request->is('billing', 'billing/*');
         if ($needsPlan && ! $onBilling && ! $request->is('logout') && ! $request->isMethod('GET')) {
             return redirect()->route('billing')->withErrors(['plan' => 'Choose a plan before using the registers.']);
@@ -90,7 +103,9 @@ class ShareWorkspace
     private function shared(string $role, string $roleName, array $permissions, $subscription, bool $paywallLocked, ?array $bell, array $features): array
     {
         $nav = Nav::items($role, $permissions, $roleName, $features);
-        if ($subscription && ! $subscription->hasPlanAccess() && ! in_array($role, ['SUPER_ADMIN', 'CLIENT'], true)) {
+        if (request()->attributes->has('open_shop')) {
+            $nav = array_values(array_filter($nav, fn (array $item): bool => ! in_array($item['path'], ['/support', '/profile'], true)));
+        } elseif ($subscription && ! $subscription->hasPlanAccess() && ! in_array($role, ['SUPER_ADMIN', 'CLIENT'], true)) {
             $nav = array_values(array_filter($nav, fn (array $item): bool => $subscription->usesBasicAccess()
                 ? PlanFeatures::basicPath($item['path']) : in_array($item['path'], ['/billing', '/support'], true)));
         }

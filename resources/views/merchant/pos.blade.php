@@ -702,7 +702,7 @@
                 setTimeout(sync, 800);
             });
 
-            if ('serviceWorker' in navigator) {
+            if ('serviceWorker' in navigator && ! @json(!empty($openShop))) {
                 navigator.serviceWorker.register('/sw.js');
 
                 navigator.serviceWorker.addEventListener('message', ({ data }) => {

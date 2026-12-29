@@ -16,9 +16,16 @@
     if ($releasedUnpaid) {
         $message = 'We did not receive confirmation of your payment in time. If you have paid, contact the shop with your order number and do not pay again.';
     }
-    $showTransfer = $isPending && filled($config->bankAccount) && (! $paidByCard || ! $takesCard);
+    $showTransfer = $isPending && $canSendProof;
     if ($isPending && ! $paidByCard && ! $showTransfer) {
         $message = 'Please contact the shop to arrange payment.';
+    } elseif ($showTransfer) {
+        [$headline, $message] = ['Your order is placed', 'Pay by bank transfer, then send a screenshot of your payment.'];
+    }
+    if ($canSendProof && $proofSent) {
+        [$tone, $headline, $message] = ['wait', 'Your screenshot was sent', 'The shop will check your payment and confirm your order. You will get an email when it does.'];
+    } elseif ($canSendProof && $releasedUnpaid) {
+        $message = 'We did not receive your payment in time. If you have paid, send a screenshot below and do not pay again.';
     }
 
     $steps = $isFez ? ['Paid', 'Booked', 'On its way', 'Delivered'] : [];
@@ -49,7 +56,7 @@
 
     <div class="sf-split">
         <div class="sf-stack">
-            @if ($showTransfer)
+            @if ($showTransfer && ! $proofSent)
                 <section class="sf-panel">
                     <h2>Pay by bank transfer</h2>
                     <dl class="sf-bank">
@@ -57,9 +64,24 @@
                         <div><dt>Bank</dt><dd>{{ $config->bankName }}</dd></div>
                         <div><dt>Account name</dt><dd>{{ $config->accountName }}</dd></div>
                         <div><dt>Account number</dt><dd>{{ $config->bankAccount }} <button type="button" class="sf-link-btn" data-copy="{{ $config->bankAccount }}" aria-label="Copy account number">Copy</button></dd></div>
-                        <div><dt>Reference</dt><dd>{{ $order->paymentRef }} <button type="button" class="sf-link-btn" data-copy="{{ $order->paymentRef }}" aria-label="Copy reference">Copy</button></dd></div>
                     </dl>
-                    <p class="sf-note">Put the reference in the transfer description so the shop can match your payment. Items are held for {{ \App\Services\OnlineReservations::HOURS }} hours.</p>
+                    <p class="sf-note">Your items are held for {{ \App\Services\OnlineReservations::HOURS }} hours. Send your screenshot before then to keep them.</p>
+                </section>
+            @endif
+
+            @if ($canSendProof)
+                <section class="sf-panel" id="payment-proof">
+                    <h2>{{ $proofSent ? 'Sent the wrong screenshot?' : 'Send your payment screenshot' }}</h2>
+                    <p class="sf-note">{{ $proofSent ? 'Choose another one and it will replace the first.' : 'After you make the transfer, choose the screenshot or receipt from your bank app.' }}</p>
+                    <form method="post" action="{{ route('store.order.proof', [$tenant->slug, $order->paymentRef]) }}" enctype="multipart/form-data" class="sf-proof" data-proof-form>
+                        @csrf
+                        <label class="sf-upload">
+                            <input type="file" name="proof" accept="image/*,application/pdf" required>
+                            <img alt="Your chosen screenshot" data-proof-preview hidden>
+                            <span data-proof-name>Choose screenshot</span>
+                        </label>
+                        <button type="submit" class="sf-btn big {{ $proofSent ? 'ghost' : '' }}">Send to the shop</button>
+                    </form>
                 </section>
             @endif
 
@@ -134,7 +156,53 @@
                     });
                 });
             });
-            @if ($isPending && $paidByCard)
+            var proofForm = document.querySelector('[data-proof-form]');
+            if (proofForm) {
+                var file = proofForm.querySelector('input[type="file"]');
+                var send = proofForm.querySelector('button');
+                var preview = proofForm.querySelector('[data-proof-preview]');
+
+                /* Phone photos can be several megabytes, so shrink them before they use the customer's data. */
+                var shrink = async function (original) {
+                    if (!original.type.startsWith('image/') || (original.size < 1000000 && /jpeg|png|webp/.test(original.type))) return original;
+                    var bitmap = await createImageBitmap(original);
+                    var scale = Math.min(1, 1800 / Math.max(bitmap.width, bitmap.height));
+                    var canvas = document.createElement('canvas');
+                    canvas.width = Math.round(bitmap.width * scale);
+                    canvas.height = Math.round(bitmap.height * scale);
+                    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+                    var blob = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/jpeg', 0.85); });
+                    return new File([blob], 'payment.jpg', { type: 'image/jpeg' });
+                };
+
+                file.addEventListener('change', async function () {
+                    var chosen = file.files[0];
+                    preview.hidden = true;
+                    proofForm.querySelector('[data-proof-name]').textContent = chosen ? chosen.name : 'Choose screenshot';
+                    if (!chosen) return;
+                    send.disabled = true;
+                    try {
+                        var ready = await shrink(chosen);
+                        if (ready !== chosen) {
+                            var files = new DataTransfer();
+                            files.items.add(ready);
+                            file.files = files.files;
+                        }
+                        if (ready.type.startsWith('image/')) {
+                            preview.src = URL.createObjectURL(ready);
+                            preview.hidden = false;
+                        }
+                    } catch (error) {
+                        /* The original still goes up, and the server says so if it cannot use it. */
+                    }
+                    send.disabled = false;
+                });
+                proofForm.addEventListener('submit', function () {
+                    send.disabled = true;
+                    send.textContent = 'Sending…';
+                });
+            }
+            @if ($isPending && $paidByCard && ! $canSendProof)
                 var key = 'sf-order-checks-{{ $order->paymentRef }}';
                 var checks = Number(sessionStorage.getItem(key) || 0);
                 if (checks < 8) {

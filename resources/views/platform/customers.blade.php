@@ -33,6 +33,7 @@
                         <th class="num">Spend</th>
                         <th class="num">Points</th>
                         <th>Status</th>
+                        <th></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -41,7 +42,7 @@
                         @if ($group !== ($customer->tenantId ?? 'platform'))
                             @php $group = $customer->tenantId ?? 'platform'; @endphp
                             <tr class="group">
-                                <td colspan="7">
+                                <td colspan="8">
                                     @if ($customer->tenant)
                                         <a href="{{ route('admin.tenants.show', $customer->tenant) }}">{{ $customer->tenant->name }}</a>
                                         <span class="muted">{{ $customer->tenant->slug }}</span>
@@ -59,10 +60,15 @@
                             <td class="num">{{ $money($customer->totalSpend) }}</td>
                             <td class="num">{{ number_format($customer->loyaltyPoints) }}</td>
                             <td><span class="badge {{ $customer->isActive ? 'active' : 'draft' }}">{{ $customer->isActive ? 'Active' : 'Inactive' }}</span></td>
+                            <td>
+                                @if ($customer->tenant)
+                                    @include('partials.open-shop', ['shop' => $customer->tenantId, 'to' => '/customers/'.$customer->id, 'label' => 'Edit', 'class' => 'quiet'])
+                                @endif
+                            </td>
                         </tr>
                     @empty
                         <tr>
-                            <td class="empty" colspan="7">No customers.</td>
+                            <td class="empty" colspan="8">No customers.</td>
                         </tr>
                     @endforelse
                 </tbody>

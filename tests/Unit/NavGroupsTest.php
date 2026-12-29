@@ -62,7 +62,7 @@ class NavGroupsTest extends TestCase
     {
         $items = Nav::items('SUPER_ADMIN', []);
 
-        $this->assertCount(18, array_unique(array_column($items, 'path')));
+        $this->assertCount(19, array_unique(array_column($items, 'path')));
         $this->assertSame([null, 'Businesses', 'Money', 'People', 'System'], $this->groupNames($items));
         $this->assertGroupsStayTogether($items);
     }

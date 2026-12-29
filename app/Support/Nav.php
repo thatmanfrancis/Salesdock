@@ -35,6 +35,10 @@ class Nav
         if ($path === '/') {
             return true;
         }
+        if (str_starts_with($path, '/deliveries/')) {
+            // Refreshing or cancelling a delivery is part of handling its order.
+            $path = '/orders';
+        }
 
         if ($role === 'CLIENT' || $role === 'SUPER_ADMIN') {
             return self::matchesPrefix($role, $path);
@@ -166,6 +170,7 @@ class Nav
         return [
             ['/admin', 'Overview'],
             ['/admin/tenants', 'Tenants', 'Businesses'],
+            ['/admin/orders', 'Orders', 'Businesses'],
             ['/admin/registrations', 'Registrations', 'Businesses'],
             ['/admin/subscriptions', 'Subscriptions', 'Businesses'],
             ['/admin/support', 'Support', 'Businesses'],

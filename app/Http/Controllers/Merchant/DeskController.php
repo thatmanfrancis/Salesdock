@@ -43,6 +43,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class DeskController extends MerchantController
 {
@@ -958,6 +959,20 @@ class DeskController extends MerchantController
         $reservations->reopen($order);
 
         return back()->with('status', 'Order reopened. Set it to Completed once you have confirmed the payment.');
+    }
+
+    /** Customers' payment screenshots are private, so they are only served to staff who manage orders. */
+    public function paymentProof(Order $order): StreamedResponse
+    {
+        abort_unless($this->managesOrders() && ! $this->cashierOnly(), 403);
+        $this->guardOrder($order);
+        $path = Transaction::query()->where('orderId', $order->id)->first()?->metadata['paymentProof']['path'] ?? null;
+        abort_unless($path && Storage::disk('local')->exists($path), 404);
+
+        return Storage::disk('local')->response($path, 'payment-'.$order->paymentRef.'.'.pathinfo($path, PATHINFO_EXTENSION), [
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     public function orderStatus(Request $request, Order $order, SaleRecorder $sales)

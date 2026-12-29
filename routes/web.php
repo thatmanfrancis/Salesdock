@@ -18,6 +18,8 @@ use App\Http\Controllers\Merchant\DeskController;
 use App\Http\Controllers\Merchant\OfficeController;
 use App\Http\Controllers\Merchant\PosPaymentController;
 use App\Http\Controllers\Merchant\SupportController;
+use App\Http\Controllers\Platform\OpenShopController;
+use App\Http\Controllers\Platform\OrderController as PlatformOrderController;
 use App\Http\Controllers\Platform\PlatformController;
 use App\Http\Controllers\Storefront\StorefrontController;
 use App\Models\Plan;
@@ -100,6 +102,7 @@ Route::prefix('store/{slug}')->group(function () {
     Route::get('/pay/{ref}', [StorefrontController::class, 'pay'])->name('store.pay');
     Route::post('/pay/{ref}/start', [StorefrontController::class, 'startPayment'])->middleware('throttle:10,1')->name('store.pay.start');
     Route::get('/orders/{ref}', [StorefrontController::class, 'order'])->name('store.order');
+    Route::post('/orders/{ref}/payment-proof', [StorefrontController::class, 'sendPaymentProof'])->middleware('throttle:6,1')->name('store.order.proof');
 });
 
 Route::middleware('auth')->group(function () {
@@ -112,7 +115,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/complete-profile', [CompleteProfileController::class, 'show'])->name('complete-profile');
     Route::post('/complete-profile', [CompleteProfileController::class, 'store'])->middleware('throttle:auth-session')->name('complete-profile.store');
 
-    Route::middleware(['away', 'workspace'])->group(function () {
+    Route::middleware(['away', 'open-shop', 'workspace'])->group(function () {
         Route::view('/suspended', 'suspended')->name('suspended');
         Route::view('/unauthorized', 'unauthorized')->name('unauthorized');
         Route::view('/not-eligible', 'not-eligible')->name('not-eligible');
@@ -151,6 +154,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/orders/{order}', [DeskController::class, 'showOrder'])->name('orders.show');
         Route::post('/orders/{order}/complete', [DeskController::class, 'completeOrder'])->name('orders.complete');
         Route::post('/orders/{order}/reopen', [DeskController::class, 'reopenOrder'])->name('orders.reopen');
+        Route::get('/orders/{order}/payment-proof', [DeskController::class, 'paymentProof'])->name('orders.payment-proof');
         Route::post('/orders/{order}/status', [DeskController::class, 'orderStatus'])->name('orders.status');
         Route::post('/orders/{order}/void', [DeskController::class, 'voidOrder'])->name('orders.void');
         Route::get('/customers', [DeskController::class, 'customers'])->name('customers');
@@ -277,6 +281,14 @@ Route::middleware('auth')->group(function () {
             Route::put('/tenants/{tenant}/suppliers/{supplier}', [PlatformController::class, 'updateSupplier'])->name('admin.tenants.suppliers.update');
             Route::delete('/tenants/{tenant}/suppliers/{supplier}', [PlatformController::class, 'destroySupplier'])->name('admin.tenants.suppliers.destroy');
             Route::post('/tenants/{tenant}/suppliers/{supplier}/restore', [PlatformController::class, 'restoreSupplier'])->name('admin.tenants.suppliers.restore');
+            Route::post('/tenants/{tenant}/open', [OpenShopController::class, 'store'])->name('admin.tenants.open');
+            Route::post('/open-shop/leave', [OpenShopController::class, 'destroy'])->name('admin.open-shop.leave');
+            Route::get('/orders', [PlatformOrderController::class, 'index'])->name('admin.orders');
+            Route::get('/orders/{order}', [PlatformOrderController::class, 'show'])->name('admin.orders.show');
+            Route::get('/orders/{order}/payment-proof', [PlatformOrderController::class, 'paymentProof'])->name('admin.orders.payment-proof');
+            Route::put('/orders/{order}/details', [PlatformOrderController::class, 'updateDetails'])->name('admin.orders.details');
+            Route::put('/orders/{order}/items', [PlatformOrderController::class, 'updateItems'])->name('admin.orders.items');
+            Route::post('/orders/{order}/status', [PlatformOrderController::class, 'updateStatus'])->name('admin.orders.status');
             Route::get('/subscriptions', [PlatformController::class, 'subscriptions'])->name('admin.subscriptions');
             Route::get('/billing', [PlatformController::class, 'billing'])->name('admin.billing');
             Route::post('/plans', [PlatformController::class, 'storePlan'])->name('admin.plans.store');

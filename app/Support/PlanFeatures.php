@@ -19,7 +19,7 @@ class PlanFeatures
             || preg_match('#^/products/[^/]+/(transfer|promo|variants)(/|$)#', $path)) {
             return false;
         }
-        foreach (['/dashboard', '/pos', '/products', '/inventory', '/orders', '/customers', '/refunds', '/settings', '/profile',
+        foreach (['/dashboard', '/pos', '/products', '/inventory', '/orders', '/deliveries', '/customers', '/refunds', '/settings', '/profile',
             '/billing', '/support', '/notifications', '/complete-profile', '/welcome-back', '/logout', '/not-eligible', '/unauthorized', '/suspended'] as $prefix) {
             if ($path === $prefix || str_starts_with($path, $prefix.'/')) {
                 return true;

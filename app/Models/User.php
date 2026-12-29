@@ -59,13 +59,26 @@ class User extends Authenticatable
 
     public function homePath(): string
     {
-        $role = $this->role?->role;
+        return $this->isPlatformAdmin() ? route('admin.home') : route('dashboard');
+    }
 
-        if ($this->isSuperAdmin || $role === 'SUPER_ADMIN') {
-            return route('admin.home');
-        }
+    public function isPlatformAdmin(): bool
+    {
+        return $this->isSuperAdmin || $this->role?->role === 'SUPER_ADMIN';
+    }
 
-        return route('dashboard');
+    /**
+     * Where to go after signing in: the page they were on before, unless it belongs to the other kind of account.
+     */
+    public function landingUrl(?string $intended): string
+    {
+        $path = trim((string) parse_url((string) $intended, PHP_URL_PATH), '/');
+        $page = str($path);
+        $fits = $this->isPlatformAdmin()
+            ? $page->is(['admin', 'admin/*', 'profile', 'profile/*'])
+            : $path !== '' && ! $page->is(['admin', 'admin/*', 'unauthorized', 'not-eligible', 'suspended']);
+
+        return $fits ? $intended : $this->homePath();
     }
 
     /**
