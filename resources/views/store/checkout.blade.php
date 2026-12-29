@@ -1,201 +1,253 @@
 @extends('layouts.store')
+@use('App\Support\Naira')
 
 @section('title', 'Checkout | '.$config->storeName)
+@section('checkout', '1')
 
 @php
-    $serviceFee    = round($subtotal * $serviceRate, 2);
-    $cardTotal     = $subtotal + $serviceFee;
-    $method        = old('method', 'CARD');
-    $displayTotal  = $method === 'CARD' ? $cardTotal : $subtotal;
-    $deliveryMethod = old('deliveryMethod', 'PICKUP');
+    $method = old('method', $takesCard ? 'CARD' : 'TRANSFER');
+    $deliveryMethod = $deliveryAccount ? old('deliveryMethod', 'PICKUP') : 'PICKUP';
+    $itemsTotal = $totals['subtotal'] + ($totals['vatIncluded'] ? 0 : $totals['vat']);
+    $total = $itemsTotal + ($method === 'CARD' ? $totals['serviceCharge'] : 0);
+    $itemCount = $lines->sum('qty');
 @endphp
 
 @section('content')
-    <div class="sf-checkout">
-        <section class="sf-panel">
-            <header class="sf-panel-head">
-                <h1>Checkout</h1>
-                <a href="{{ route('store.cart', $tenant->slug) }}">Back to cart</a>
-            </header>
+    <header class="sf-page-head">
+        <h1>Checkout</h1>
+        <a href="{{ route('store.cart', $tenant->slug) }}">Edit cart</a>
+    </header>
 
-            @if ($errors->any())
-                <p class="sf-flash error" role="alert">{{ $errors->first() }}</p>
-            @endif
-            <form method="post" action="{{ route('store.checkout.store', $tenant->slug) }}" class="sf-form" id="checkout-form">
-                @csrf
-                <label>
+    <form method="post" action="{{ route('store.checkout.store', $tenant->slug) }}" class="sf-split sf-form" id="checkout-form">
+        @csrf
+        <div class="sf-stack">
+            <fieldset class="sf-panel">
+                <legend>Your details</legend>
+                <label class="sf-field">
                     <span>Full name</span>
-                    <input name="customerName" value="{{ old('customerName') }}" required autocomplete="name">
+                    <input name="customerName" value="{{ old('customerName') }}" required maxlength="255" autocomplete="name" placeholder="First and last name">
                 </label>
-                <label>
-                    <span>Email</span>
-                    <input type="email" name="customerEmail" value="{{ old('customerEmail') }}" required autocomplete="email">
-                </label>
-                <label>
-                    <span>Phone</span>
-                    <input name="customerPhone" value="{{ old('customerPhone') }}" required autocomplete="tel">
-                </label>
-                @if ($deliveryAccount)
-                    <label>
-                        <span>Delivery method</span>
-                        <select name="deliveryMethod" id="delivery-method">
-                            <option value="PICKUP" @selected($deliveryMethod === 'PICKUP')>Pickup from shop</option>
-                            <option value="FEZ" @selected($deliveryMethod === 'FEZ')>Fez Delivery</option>
-                        </select>
+                <div class="sf-pair">
+                    <label class="sf-field">
+                        <span>Phone</span>
+                        <input type="tel" name="customerPhone" value="{{ old('customerPhone') }}" required maxlength="50" autocomplete="tel" placeholder="0803 123 4567">
                     </label>
-                    <div id="fez-fields" @if($deliveryMethod !== 'FEZ') style="display:none" @endif>
-                        <label>
-                            <span>Delivery state</span>
-                            <select name="deliveryState" id="delivery-state">
-                                <option value="">Choose state…</option>
+                    <label class="sf-field">
+                        <span>Email</span>
+                        <input type="email" name="customerEmail" value="{{ old('customerEmail') }}" required autocomplete="email" placeholder="you@example.com">
+                    </label>
+                </div>
+            </fieldset>
+
+            <fieldset class="sf-panel">
+                <legend>How do you want to get it?</legend>
+                <div class="sf-options">
+                    <label class="sf-option">
+                        <input type="radio" name="deliveryMethod" value="PICKUP" @checked($deliveryMethod === 'PICKUP')>
+                        <span><strong>Pick up from the shop</strong><small>{{ $tenant->address ?: 'The shop will tell you where to collect it.' }}</small></span>
+                        <em>Free</em>
+                    </label>
+                    @if ($deliveryAccount)
+                        <label class="sf-option">
+                            <input type="radio" name="deliveryMethod" value="FEZ" @checked($deliveryMethod === 'FEZ')>
+                            <span><strong>Deliver to me</strong><small>By Fez Delivery, anywhere in Nigeria</small></span>
+                            <em id="delivery-option-price">Priced by state</em>
+                        </label>
+                    @endif
+                </div>
+
+                @if ($deliveryAccount)
+                    <div id="fez-fields" class="sf-stack" @if ($deliveryMethod !== 'FEZ') hidden @endif>
+                        <label class="sf-field">
+                            <span>State</span>
+                            <select name="deliveryState" id="delivery-state" autocomplete="address-level1" @required($deliveryMethod === 'FEZ')>
+                                <option value="">Choose your state</option>
                                 @foreach ($deliveryStates as $state)
                                     <option value="{{ $state }}" @selected(old('deliveryState') === $state)>{{ $state }}</option>
                                 @endforeach
                             </select>
                         </label>
-                        <label>
-                            <span>Alternate phone (optional)</span>
-                            <input name="recipientAlternatePhone" value="{{ old('recipientAlternatePhone') }}" autocomplete="tel">
+                        <p class="sf-note" id="delivery-quote-note" role="status">Choose your state to see the delivery price.</p>
+                        <label class="sf-field">
+                            <span>Delivery address</span>
+                            <textarea name="customerAddress" id="delivery-address" rows="2" maxlength="500" autocomplete="street-address" placeholder="House number, street, area, city" @required($deliveryMethod === 'FEZ')>{{ old('customerAddress') }}</textarea>
                         </label>
-                        <label>
-                            <span>Landmark / delivery note (optional)</span>
-                            <textarea name="deliveryNotes" rows="2" placeholder="Nearest landmark, gate colour, estate, etc.">{{ old('deliveryNotes') }}</textarea>
+                        <label class="sf-field">
+                            <span>Landmark or note for the rider <i>(optional)</i></span>
+                            <input name="deliveryNotes" value="{{ old('deliveryNotes') }}" maxlength="500" placeholder="Nearest landmark, gate colour, estate">
                         </label>
-                        <p class="sf-hint" id="delivery-quote-note">Choose a state to get the Fez delivery price. The final price is confirmed again when you place the order.</p>
+                        <label class="sf-field">
+                            <span>Second phone number <i>(optional)</i></span>
+                            <input type="tel" name="recipientAlternatePhone" value="{{ old('recipientAlternatePhone') }}" maxlength="50">
+                        </label>
                     </div>
-                @else
-                    <input type="hidden" name="deliveryMethod" value="PICKUP">
-                    <p class="sf-hint">Pickup from the shop. This shop has not enabled Fez delivery.</p>
                 @endif
-                <label>
-                    <span>{{ $deliveryAccount ? 'Delivery / pickup address' : 'Delivery address' }}</span>
-                    <textarea name="customerAddress" rows="3" placeholder="Street, area, city">{{ old('customerAddress') }}</textarea>
-                </label>
-                <label>
-                    <span>Payment method</span>
-                    <select name="method" id="checkout-method">
-                        <option value="CARD" @selected($method === 'CARD')>Card / {{ $gatewayLabel ?? 'Online' }}</option>
-                        <option value="TRANSFER" @selected($method === 'TRANSFER')>Bank transfer</option>
-                    </select>
-                </label>
-                @if ($config->bankName)
-                    <p class="sf-hint" id="transfer-hint" @if($method !== 'TRANSFER') style="display:none" @endif>
-                        Transfer to {{ $config->accountName }} · {{ $config->bankName }} · {{ $config->bankAccount }}
-                    </p>
-                @endif
-                <x-turnstile action="checkout" />
-                <button type="submit" class="sf-btn" id="place-btn" data-captcha-submit @disabled(\App\Support\Turnstile::needsChallenge())>
-                    Place order · <span id="btn-amount">₦{{ number_format($displayTotal, 2) }}</span>
-                </button>
-            </form>
-        </section>
+            </fieldset>
+
+            <fieldset class="sf-panel">
+                <legend>How do you want to pay?</legend>
+                <div class="sf-options">
+                    @if ($takesCard)
+                        <label class="sf-option">
+                            <input type="radio" name="method" value="CARD" @checked($method === 'CARD')>
+                            <span><strong>Pay online</strong><small>On {{ $gatewayLabel }}'s secure page</small></span>
+                            @if ($totals['serviceCharge'] > 0)
+                                <em>+{{ Naira::format($totals['serviceCharge']) }}</em>
+                            @endif
+                        </label>
+                    @endif
+                    @if ($takesTransfer)
+                        <label class="sf-option">
+                            <input type="radio" name="method" value="TRANSFER" @checked($method === 'TRANSFER')>
+                            <span><strong>Bank transfer</strong><small>You'll see the shop's account details after you place the order</small></span>
+                        </label>
+                    @endif
+                </div>
+            </fieldset>
+        </div>
 
         <aside class="sf-panel sf-summary">
-            <h2>Order summary</h2>
+            <h2>Your order <small>{{ $itemCount }} {{ Str::plural('item', $itemCount) }}</small></h2>
             <ul class="sf-summary-list">
                 @foreach ($lines as $line)
                     <li>
-                        <span>{{ $line['qty'] }} × {{ $line['product']->name }}</span>
-                        <strong>₦{{ number_format($line['lineTotal'], 2) }}</strong>
+                        <span><b>{{ $line['qty'] }} ×</b> {{ $line['product']->name }}</span>
+                        <span>{{ Naira::format($line['lineTotal']) }}</span>
                     </li>
                 @endforeach
             </ul>
-            <div class="sf-summary-fees">
-                <p><span>Subtotal</span><span>₦{{ number_format($subtotal, 2) }}</span></p>
-                <p id="fee-row" @if($method !== 'CARD') style="display:none" @endif>
-                    <span>Service charge ({{ rtrim(rtrim(number_format($serviceRate * 100, 2), '0'), '.') }}%)</span>
-                    <span id="fee-amount">₦{{ number_format($serviceFee, 2) }}</span>
-                </p>
-                <p id="delivery-fee-row" @if($deliveryMethod !== 'FEZ') style="display:none" @endif>
-                    <span>Fez delivery</span>
-                    <span id="delivery-fee-amount">₦0.00</span>
-                </p>
-            </div>
-            <p class="sf-cart-total" id="summary-total">
-                Total <strong>₦{{ number_format($displayTotal, 2) }}</strong>
-            </p>
+            <dl class="sf-totals">
+                <div><dt>Items</dt><dd>{{ Naira::format($totals['subtotal']) }}</dd></div>
+                @if (! $totals['vatIncluded'] && $totals['vat'] > 0)
+                    <div><dt>VAT</dt><dd>{{ Naira::format($totals['vat']) }}</dd></div>
+                @endif
+                <div id="delivery-fee-row" @if ($deliveryMethod !== 'FEZ') hidden @endif><dt>Fez delivery</dt><dd id="delivery-fee-amount">Choose state</dd></div>
+                <div id="fee-row" @if ($method !== 'CARD' || $totals['serviceCharge'] <= 0) hidden @endif><dt>Card service charge ({{ rtrim(rtrim(number_format($serviceRate * 100, 2), '0'), '.') }}%)</dt><dd>{{ Naira::format($totals['serviceCharge']) }}</dd></div>
+            </dl>
+            <p class="sf-total"><span>Total</span> <strong id="summary-total" aria-live="polite">{{ Naira::format($total) }}</strong></p>
+            @if ($totals['vatIncluded'] && $totals['vat'] > 0)
+                <p class="sf-note">Includes {{ Naira::format($totals['vat']) }} VAT.</p>
+            @endif
+            <x-turnstile action="checkout" />
+            <p class="sf-flash error" id="checkout-problem" role="alert" hidden></p>
+            <button type="submit" class="sf-btn big" id="place-btn" data-captcha-submit @disabled(\App\Support\Turnstile::needsChallenge())>
+                <span>Place order · <span id="btn-amount">{{ Naira::format($total) }}</span></span>
+            </button>
         </aside>
-    </div>
+    </form>
 
     <script>
         (function () {
-            var subtotal    = {{ $subtotal }};
-            var serviceRate = {{ $serviceRate }};
-            var method      = document.getElementById('checkout-method');
-            var feeRow      = document.getElementById('fee-row');
-            var feeAmt      = document.getElementById('fee-amount');
-            var summaryTotal = document.getElementById('summary-total').querySelector('strong');
-            var btnAmount   = document.getElementById('btn-amount');
-            var deliveryMethod = document.getElementById('delivery-method');
-            var deliveryState = document.getElementById('delivery-state');
+            var itemsTotal = {{ json_encode(round($itemsTotal, 4)) }};
+            var serviceCharge = {{ json_encode($totals['serviceCharge']) }};
+            var form = document.getElementById('checkout-form');
+            var button = document.getElementById('place-btn');
+            var problem = document.getElementById('checkout-problem');
+            var state = document.getElementById('delivery-state');
+            var address = document.getElementById('delivery-address');
             var fezFields = document.getElementById('fez-fields');
+            var note = document.getElementById('delivery-quote-note');
+            var optionPrice = document.getElementById('delivery-option-price');
+            var feeRow = document.getElementById('fee-row');
             var deliveryRow = document.getElementById('delivery-fee-row');
-            var deliveryAmt = document.getElementById('delivery-fee-amount');
-            var deliveryNote = document.getElementById('delivery-quote-note');
-            var deliveryFee = 0;
+            var deliveryAmount = document.getElementById('delivery-fee-amount');
+            var deliveryFee = null;
+            var quoteError = '';
             var quoteSeq = 0;
-            @if($config->bankName)
-            var transferHint = document.getElementById('transfer-hint');
-            @endif
+            var sending = false;
+            var fmt = window.sfNaira;
 
-            function fmt(n) {
-                return '₦' + n.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            function chosen(name) {
+                var input = form.querySelector('[name="' + name + '"]:checked');
+                return input ? input.value : '';
             }
 
-            function update() {
-                var isCard = method.value === 'CARD';
-                var fee    = isCard ? Math.round(subtotal * serviceRate * 100) / 100 : 0;
-                var total  = subtotal + fee + deliveryFee;
+            function wantsFez() { return chosen('deliveryMethod') === 'FEZ'; }
 
-                if (feeRow)   feeRow.style.display   = isCard ? '' : 'none';
-                if (feeAmt)   feeAmt.textContent      = fmt(fee);
-                if (deliveryRow) deliveryRow.style.display = deliveryMethod && deliveryMethod.value === 'FEZ' ? '' : 'none';
-                if (deliveryAmt) deliveryAmt.textContent = fmt(deliveryFee);
-                if (summaryTotal) summaryTotal.textContent = fmt(total);
-                if (btnAmount)    btnAmount.textContent    = fmt(total);
-                @if($config->bankName)
-                if (transferHint) transferHint.style.display = isCard ? 'none' : '';
-                @endif
+            function update() {
+                var fez = wantsFez();
+                var card = chosen('method') === 'CARD';
+                var amount = fmt(itemsTotal + (card ? serviceCharge : 0) + (fez ? deliveryFee || 0 : 0));
+                var priced = !fez || deliveryFee !== null;
+
+                feeRow.hidden = !card || serviceCharge <= 0;
+                deliveryRow.hidden = !fez;
+                deliveryAmount.textContent = deliveryFee !== null ? fmt(deliveryFee) : (state && state.value ? (quoteError ? 'Not available' : 'Checking…') : 'Choose state');
+                document.getElementById('summary-total').textContent = priced ? amount : amount + ' + delivery';
+                document.getElementById('btn-amount').textContent = priced ? amount : amount + ' + delivery';
+                if (optionPrice) optionPrice.textContent = deliveryFee !== null ? fmt(deliveryFee) : 'Priced by state';
+                if (fezFields) {
+                    fezFields.hidden = !fez;
+                    state.required = fez;
+                    address.required = fez;
+                }
+            }
+
+            function setQuote(fee, message, failed) {
+                deliveryFee = fee;
+                quoteError = failed ? message : '';
+                if (note) {
+                    note.textContent = message;
+                    note.classList.toggle('bad', !!failed);
+                }
+                problem.hidden = true;
+                update();
             }
 
             function refreshQuote() {
-                if (!deliveryMethod || deliveryMethod.value !== 'FEZ') {
-                    deliveryFee = 0;
-                    if (fezFields) fezFields.style.display = 'none';
-                    update();
-                    return;
-                }
-                if (fezFields) fezFields.style.display = '';
-                if (!deliveryState || !deliveryState.value) {
-                    deliveryFee = 0;
-                    if (deliveryNote) deliveryNote.textContent = 'Choose a state to get the Fez delivery price.';
-                    update();
-                    return;
-                }
                 var seq = ++quoteSeq;
-                if (deliveryNote) deliveryNote.textContent = 'Getting Fez delivery price…';
-                fetch('{{ route('store.delivery-quote', $tenant->slug) }}?state=' + encodeURIComponent(deliveryState.value), { headers: { 'Accept': 'application/json' } })
+                if (!wantsFez()) { update(); return; }
+                if (!state.value) { setQuote(null, 'Choose your state to see the delivery price.'); return; }
+                var name = state.value;
+                setQuote(null, 'Checking the delivery price to ' + name + '…');
+                fetch('{{ route('store.delivery-quote', $tenant->slug) }}?state=' + encodeURIComponent(name), { headers: { 'Accept': 'application/json' } })
                     .then(function (response) { return response.json().then(function (body) { return { ok: response.ok, body: body }; }); })
                     .then(function (result) {
                         if (seq !== quoteSeq) return;
-                        if (!result.ok || !result.body.ok) throw new Error(result.body.message || 'Quote failed');
-                        deliveryFee = Number(result.body.fee || 0);
-                        if (deliveryNote) deliveryNote.textContent = 'Fez delivery price confirmed for this cart. It will be checked again at order placement.';
-                        update();
+                        if (!result.ok || !result.body.ok) {
+                            setQuote(null, result.body.message || 'We could not get a delivery price. Try again or choose pickup.', true);
+                            return;
+                        }
+                        setQuote(Number(result.body.fee || 0), 'Delivery to ' + name + ' costs ' + fmt(Number(result.body.fee || 0)) + '.');
                     })
-                    .catch(function (error) {
-                        if (seq !== quoteSeq) return;
-                        deliveryFee = 0;
-                        if (deliveryNote) deliveryNote.textContent = error.message || 'Could not get a Fez delivery price.';
-                        update();
+                    .catch(function () {
+                        if (seq === quoteSeq) setQuote(null, 'We could not get a delivery price. Check your connection and try again, or choose pickup.', true);
                     });
             }
 
-            method.addEventListener('change', update);
-            if (deliveryMethod) deliveryMethod.addEventListener('change', refreshQuote);
-            if (deliveryState) deliveryState.addEventListener('change', refreshQuote);
-            update();
-            refreshQuote();
+            form.addEventListener('change', function (event) {
+                if (event.target.name === 'deliveryMethod' || event.target === state) refreshQuote();
+                else if (event.target.name === 'method') update();
+            });
+
+            form.addEventListener('submit', function (event) {
+                if (sending) { event.preventDefault(); return; }
+                if (wantsFez() && deliveryFee === null) {
+                    event.preventDefault();
+                    problem.textContent = quoteError || 'Wait a moment while we get your delivery price.';
+                    problem.hidden = false;
+                    if (quoteError) refreshQuoteKeepingProblem();
+                    return;
+                }
+                sending = true;
+                button.classList.add('busy');
+                button.setAttribute('aria-busy', 'true');
+            });
+
+            /* A failed price is retried when the customer presses the button again. */
+            function refreshQuoteKeepingProblem() {
+                var text = problem.textContent;
+                refreshQuote();
+                problem.textContent = text + ' Trying again now.';
+                problem.hidden = false;
+            }
+
+            window.addEventListener('pageshow', function () {
+                sending = false;
+                button.classList.remove('busy');
+                button.removeAttribute('aria-busy');
+                refreshQuote();
+            });
         })();
     </script>
 @endsection

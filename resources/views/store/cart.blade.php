@@ -1,60 +1,61 @@
 @extends('layouts.store')
+@use('App\Support\Naira')
 
 @section('title', 'Cart | '.$config->storeName)
 
 @section('content')
-    <section class="sf-panel">
-        <header class="sf-panel-head">
-            <h1>Your cart</h1>
-            <a href="{{ route('store.show', $tenant->slug) }}">Continue shopping</a>
-        </header>
+    <header class="sf-page-head">
+        <h1>Your cart</h1>
+        <a href="{{ route('store.show', $tenant->slug) }}">Keep shopping</a>
+    </header>
 
-        @if ($lines->isEmpty())
-            <p class="sf-empty">Your cart is empty.</p>
+    @if ($lines->isEmpty())
+        <div class="sf-empty">
+            <p>Your cart is empty.</p>
             <a class="sf-btn" href="{{ route('store.show', $tenant->slug) }}">Browse products</a>
-        @else
-            <form method="post" action="{{ route('store.cart.update', $tenant->slug) }}">
-                @csrf
-                @method('PUT')
+        </div>
+    @else
+        <div class="sf-split" data-sf-cart-page>
+            <section class="sf-panel" aria-label="Items in your cart">
                 <ul class="sf-cart-list">
                     @foreach ($lines as $line)
-                        @php $product = $line['product']; @endphp
-                        <li class="sf-cart-row">
-                            <a class="sf-cart-thumb" href="{{ route('store.product', [$tenant->slug, $product]) }}">
-                                @if ($product->imageUrl)
-                                    <img src="{{ $product->imageUrl }}" alt="">
-                                @else
-                                    <span class="sf-card-placeholder" aria-hidden="true">{{ strtoupper(substr($product->name, 0, 1)) }}</span>
-                                @endif
+                        @php
+                            $product = $line['product'];
+                            $available = max(0, (int) $product->currentStock - (int) $product->reservedQty);
+                        @endphp
+                        <li class="sf-cart-row" data-line="{{ $product->id }}">
+                            <a class="sf-cart-thumb" href="{{ route('store.product', [$tenant->slug, $product]) }}" tabindex="-1" aria-hidden="true">
+                                @include('store.partials.thumb')
                             </a>
                             <div class="sf-cart-meta">
                                 <a href="{{ route('store.product', [$tenant->slug, $product]) }}">{{ $product->name }}</a>
-                                <span>₦{{ number_format($product->price, 2) }} each</span>
+                                <span>{{ Naira::format($product->price) }} each</span>
+                                @if ($line['qty'] > $available)
+                                    <span class="sf-stock out">{{ $available > 0 ? 'Only '.$available.' left. Please lower the quantity.' : 'Sold out. Please remove it.' }}</span>
+                                @endif
                             </div>
-                            <label class="sf-cart-qty">
-                                <span>Qty</span>
-                                <input type="number" min="0" max="999" name="qty[{{ $product->id }}]" value="{{ $line['qty'] }}">
-                            </label>
-                            <strong class="sf-cart-line">₦{{ number_format($line['lineTotal'], 2) }}</strong>
-                            <button type="submit" form="remove-{{ $product->id }}" class="sf-link-btn">Remove</button>
+                            <strong class="sf-cart-line" data-line-total>{{ Naira::format($line['lineTotal']) }}</strong>
+                            <div class="sf-cart-controls">
+                                @include('store.partials.stepper', ['qty' => $line['qty']])
+                                <form method="post" action="{{ route('store.cart.remove', $tenant->slug) }}">
+                                    @csrf
+                                    @method('DELETE')
+                                    <input type="hidden" name="productId" value="{{ $product->id }}">
+                                    <button type="submit" class="sf-link-btn" aria-label="Remove {{ $product->name }}">Remove</button>
+                                </form>
+                            </div>
                         </li>
                     @endforeach
                 </ul>
-                <div class="sf-cart-actions">
-                    <button type="submit" class="sf-btn ghost">Update cart</button>
-                    <p class="sf-cart-total">Subtotal <strong>₦{{ number_format($subtotal, 2) }}</strong></p>
-                    <p class="sf-hint">Card payments include a 1.5% service charge at checkout.</p>
-                    <a class="sf-btn" href="{{ route('store.checkout', $tenant->slug) }}">Checkout</a>
-                </div>
-            </form>
+            </section>
 
-            @foreach ($lines as $line)
-                <form id="remove-{{ $line['product']->id }}" method="post" action="{{ route('store.cart.remove', $tenant->slug) }}" hidden>
-                    @csrf
-                    @method('DELETE')
-                    <input type="hidden" name="productId" value="{{ $line['product']->id }}">
-                </form>
-            @endforeach
-        @endif
-    </section>
+            <aside class="sf-panel sf-summary">
+                <p class="sf-total"><span>Subtotal</span> <strong data-sf-subtotal>{{ Naira::format($totals['subtotal']) }}</strong></p>
+                <p class="sf-note">
+                    {{ $totals['vatIncluded'] || $totals['vat'] <= 0 ? 'Any delivery or card charge is' : 'VAT and any delivery or card charge are' }} shown at checkout, before you pay.
+                </p>
+                <a class="sf-btn big" href="{{ route('store.checkout', $tenant->slug) }}">Go to checkout</a>
+            </aside>
+        </div>
+    @endif
 @endsection

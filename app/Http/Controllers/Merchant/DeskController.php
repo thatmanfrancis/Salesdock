@@ -29,6 +29,7 @@ use App\Models\Transaction;
 use App\Models\User;
 use App\Models\VatSettings;
 use App\Services\BranchInventory;
+use App\Services\OnlineReservations;
 use App\Services\PosPayments;
 use App\Services\SaleRecorder;
 use App\Services\SupplierMessenger;
@@ -934,6 +935,7 @@ class DeskController extends MerchantController
             'choices' => ['' => 'Select status…'] + $choices,
             'needsPin' => ! Approval::canAuthorize($this->user()),
             'canRequestRefund' => $this->canRequestRefund($order),
+            'canReopen' => $shop && OnlineReservations::wasReleased($order, Transaction::query()->where('orderId', $order->id)->first()),
             'delivery' => Delivery::query()->with('events')->where('orderId', $order->id)->first(),
             'deliveryPortalUrl' => PlatformSetting::delivery()['portal_url'],
         ]);
@@ -947,6 +949,15 @@ class DeskController extends MerchantController
         $this->finishPending($order, $sales, 'HOLD-'.$order->id);
 
         return back()->with('status', 'Held sale completed.');
+    }
+
+    public function reopenOrder(Order $order, OnlineReservations $reservations)
+    {
+        abort_unless($this->managesOrders() && ! $this->cashierOnly(), 403);
+        $this->guardOrder($order);
+        $reservations->reopen($order);
+
+        return back()->with('status', 'Order reopened. Set it to Completed once you have confirmed the payment.');
     }
 
     public function orderStatus(Request $request, Order $order, SaleRecorder $sales)

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Product;
+use App\Models\VatSettings;
 use Illuminate\Support\Collection;
 
 class StoreCart
@@ -94,6 +95,33 @@ class StoreCart
     public function subtotal(string $tenantId): float
     {
         return (float) $this->lines($tenantId)->sum('lineTotal');
+    }
+
+    /**
+     * What the customer will be charged, worked out the way SaleRecorder records the order.
+     *
+     * @return array{subtotal: float, vat: float, vatIncluded: bool, serviceCharge: float}
+     */
+    public function totals(string $tenantId, float $serviceRate): array
+    {
+        $settings = VatSettings::query()->where('tenantId', $tenantId)->first();
+        $defaultRate = (float) ($settings->globalVatRate ?? 7.5);
+        $vatIncluded = (bool) ($settings->isInclusive ?? false);
+        $subtotal = 0.0;
+        $vat = 0.0;
+
+        foreach ($this->lines($tenantId) as $line) {
+            $rate = (float) ($line['product']->vatRateOverride ?? $defaultRate) / 100;
+            $subtotal += $line['lineTotal'];
+            $vat += $vatIncluded ? $line['lineTotal'] - $line['lineTotal'] / (1 + $rate) : $line['lineTotal'] * $rate;
+        }
+
+        return [
+            'subtotal' => $subtotal,
+            'vat' => $vat,
+            'vatIncluded' => $vatIncluded,
+            'serviceCharge' => round(($subtotal + ($vatIncluded ? 0 : $vat)) * $serviceRate, 2),
+        ];
     }
 
     /**

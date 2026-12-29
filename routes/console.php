@@ -18,3 +18,4 @@ Schedule::command('registrations:prune')->dailyAt('02:30')->timezone('Africa/Lag
 Schedule::command('deliveries:sync-fez')->everyFifteenMinutes()->withoutOverlapping()->timezone('Africa/Lagos');
 Schedule::command('payments:reconcile-pos')->everyFiveMinutes()->withoutOverlapping(15);
 Schedule::command('payments:expire-pos-reservations')->everyMinute()->withoutOverlapping(5);
+Schedule::command('orders:release-unpaid-online')->everyTenMinutes()->withoutOverlapping(15);

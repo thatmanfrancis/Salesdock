@@ -149,6 +149,20 @@
                     </section>
                 @endif
 
+                @if ($canReopen)
+                    <section class="card">
+                        <p class="kicker">Has the customer paid?</p>
+                        <p class="muted">This order was cancelled because payment was not confirmed in time. If you can see the money in your account, reopen the order, then set it to Completed.</p>
+                        @error('order')
+                            <p class="note ended">{{ $message }}</p>
+                        @enderror
+                        <form method="post" action="{{ route('orders.reopen', $order) }}">
+                            @csrf
+                            <button type="submit">Reopen order</button>
+                        </form>
+                    </section>
+                @endif
+
                 @if ($shop && $order->status === 'COMPLETED')
                     <section class="card void-card">
                         <p class="kicker">Void invoice</p>

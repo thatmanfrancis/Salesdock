@@ -13,6 +13,7 @@ use App\Models\TenantRegistration;
 use App\Models\Transaction;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
 
 class BillingService
 {
@@ -164,6 +165,16 @@ class BillingService
                 $gatewayRef = (string) ($payment['id'] ?? $reference);
                 if ($order->status === 'COMPLETED' && $transaction?->gatewayRef === $gatewayRef) {
                     return 'order';
+                }
+                if (OnlineReservations::wasReleased($order, $transaction)) {
+                    try {
+                        app(OnlineReservations::class)->reopen($order);
+                        $order->refresh();
+                        $transaction->refresh();
+                        $metadata = $transaction->metadata ?? [];
+                    } catch (ValidationException) {
+                        // The stock has gone to someone else, so the shop has to restock or refund.
+                    }
                 }
                 if (! in_array($order->status, ['PENDING', 'RESERVED'], true)) {
                     if (! in_array($gatewayRef, $metadata['reviewPaymentIds'] ?? [], true)) {

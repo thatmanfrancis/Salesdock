@@ -150,6 +150,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/orders', [DeskController::class, 'orders'])->name('orders');
         Route::get('/orders/{order}', [DeskController::class, 'showOrder'])->name('orders.show');
         Route::post('/orders/{order}/complete', [DeskController::class, 'completeOrder'])->name('orders.complete');
+        Route::post('/orders/{order}/reopen', [DeskController::class, 'reopenOrder'])->name('orders.reopen');
         Route::post('/orders/{order}/status', [DeskController::class, 'orderStatus'])->name('orders.status');
         Route::post('/orders/{order}/void', [DeskController::class, 'voidOrder'])->name('orders.void');
         Route::get('/customers', [DeskController::class, 'customers'])->name('customers');

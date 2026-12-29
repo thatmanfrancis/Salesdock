@@ -166,91 +166,7 @@
                         </form>
                     </section>
                 @elseif ($section === 'storefront')
-                    <section class="card settings-sheet">
-                        <form method="post" action="{{ route('settings.update') }}" enctype="multipart/form-data" data-busy>
-                            @csrf
-                            <input type="hidden" name="section" value="storefront">
-                            @if ($storeUrl)
-                                <div class="link-row">
-                                    <span>Store link</span>
-                                    <code data-store-url>{{ $storeUrl }}</code>
-                                    <button type="button" data-copy>Copy</button>
-                                </div>
-                            @endif
-                            <div class="settings-grid">
-                                <label>
-                                    <span>Store name</span>
-                                    <input name="storeName" value="{{ old('storeName', $store->storeName) }}" placeholder="{{ $tenant->name }}">
-                                </label>
-                                <label>
-                                    <span>Tagline</span>
-                                    <input name="tagline" value="{{ old('tagline', $store->tagline) }}" placeholder="A short line under the name">
-                                </label>
-                                <div class="wide">
-                                    <span class="field-label">Banner</span>
-                                    <div class="csv-file" data-file>
-                                        @if ($store->bannerImageUrl)
-                                            <img class="banner" src="{{ $store->bannerImageUrl }}" alt="">
-                                        @endif
-                                        <input type="file" name="banner" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" data-file-input>
-                                        <button type="button" data-file-open>Choose image</button>
-                                        <span data-file-name>Recommended 1600 × 400. JPEG, PNG, or WebP, up to 2 MB.</span>
-                                    </div>
-                                </div>
-                                <label>
-                                    <span>Accent colour</span>
-                                    <span class="colour">
-                                        <input type="color" value="{{ $accent }}" data-colour>
-                                        <input name="accentColor" value="{{ $accent }}" maxlength="7" data-colour-text>
-                                    </span>
-                                </label>
-                                <label>
-                                    <span>Custom domain</span>
-                                    <input name="customDomain" value="{{ old('customDomain', $store->customDomain) }}" placeholder="shop.example.com">
-                                </label>
-                                <label class="wide">
-                                    <span>Page title</span>
-                                    <input name="metaTitle" value="{{ old('metaTitle', $store->metaTitle) }}" placeholder="Title for search">
-                                </label>
-                                <label class="wide">
-                                    <span>Page description</span>
-                                    <textarea name="metaDescription" maxlength="500" placeholder="A short description for search">{{ old('metaDescription', $store->metaDescription) }}</textarea>
-                                </label>
-                            </div>
-                            <label class="switch">
-                                <span>Store is public</span>
-                                <input type="checkbox" name="isPublic" value="1" @checked($public)>
-                            </label>
-                            <label class="switch">
-                                <span>Guests can order without an account</span>
-                                <input type="checkbox" name="allowGuestOrder" value="1" @checked($guests)>
-                            </label>
-                            <p class="kicker">Payout account</p>
-                            <p class="hint">Online store card payments settle to this account via {{ $gatewayLabel ?? 'the payment gateway' }}. Checkout adds a {{ number_format((float) ($platformSplitPercent ?? 1.5), 1) }}% service fee for SalesDock. The remaining payment is allocated to your account, subject to payment-provider charges. Low-stock WhatsApp alerts use your shop phone and each supplier’s WhatsApp number.</p>
-                            @if ($payoutConnected ?? false)
-                                <p class="muted">Payouts are connected.</p>
-                            @endif
-                            @if ($canChangePayoutAccount)
-                            <div class="settings-grid">
-                                <div class="wide">
-                                    <x-ui.select name="bankCode" label="Bank" :value="old('bankCode', $store->bankCode)" :options="['' => 'Choose your bank'] + ($banks ?? [])" searchable required />
-                                </div>
-                                <label>
-                                    <span>Account number <span class="req">*</span></span>
-                                    <input name="bankAccount" value="{{ old('bankAccount', $store->bankAccount) }}" placeholder="0123456789" inputmode="numeric" required maxlength="10" pattern="[0-9]{10}">
-                                </label>
-                                <label>
-                                    <span>Account name</span>
-                                    <input name="accountName" value="{{ $store->accountName }}" placeholder="Confirmed automatically by your bank" readonly>
-                                </label>
-                            </div>
-                            <p class="hint" role="status" aria-live="polite" data-account-status>Account names are confirmed automatically by the payment provider.</p>
-                            @endif
-                            <div class="ui-modal-actions">
-                                <button type="submit" data-loading="Saving…"><span data-label>Save</span></button>
-                            </div>
-                        </form>
-                    </section>
+                    @include('merchant.partials.storefront-settings')
                 @elseif ($section === 'delivery')
                     <section class="card profile-narrow">
                         <form method="post" action="{{ route('settings.delivery') }}" data-busy>
@@ -548,26 +464,6 @@
                 name.textContent = file ? file.name : hint;
             });
         });
-        document.querySelectorAll('[data-colour]').forEach((picker) => {
-            const text = picker.parentElement.querySelector('[data-colour-text]');
-            picker.addEventListener('input', () => { text.value = picker.value; });
-            text.addEventListener('input', () => {
-                if (/^#[0-9a-fA-F]{6}$/.test(text.value)) picker.value = text.value;
-            });
-        });
-        const copy = document.querySelector('[data-copy]');
-        if (copy) {
-            copy.addEventListener('click', async () => {
-                const url = document.querySelector('[data-store-url]').textContent;
-                try {
-                    await navigator.clipboard.writeText(url);
-                    copy.textContent = 'Copied';
-                    setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
-                } catch (error) {
-                    copy.textContent = 'Copy the link';
-                }
-            });
-        }
         document.querySelectorAll('form[data-busy]').forEach((box) => {
             box.addEventListener('submit', (event) => {
                 if (event.defaultPrevented) return;

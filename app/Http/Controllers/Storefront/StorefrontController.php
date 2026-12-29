@@ -2,23 +2,29 @@
 
 namespace App\Http\Controllers\Storefront;
 
+use App\Contracts\PaymentGateway;
 use App\Http\Controllers\Controller;
 use App\Models\Delivery;
+use App\Models\Notification;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\PlatformSetting;
 use App\Models\Product;
 use App\Models\StorefrontConfig;
 use App\Models\Tenant;
+use App\Models\Transaction;
 use App\Services\BillingService;
 use App\Services\DeliveryBooking;
 use App\Services\FezDelivery;
+use App\Services\OnlineReservations;
 use App\Services\PaymentManager;
 use App\Services\SaleRecorder;
 use App\Services\StoreCart;
 use App\Support\Turnstile;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -32,7 +38,7 @@ class StorefrontController extends Controller
         return max(0.0, min(0.5, (float) PlatformSetting::payment()['platform_split']));
     }
 
-    public function show(Request $request, string $slug): View
+    public function show(Request $request, string $slug): View|JsonResponse
     {
         [$tenant, $config] = $this->store($slug);
 
@@ -55,21 +61,23 @@ class StorefrontController extends Controller
             $query->where('category', $category);
         }
 
-        $products = $query->orderBy('name')->get();
+        $query->orderBy('name');
 
-        $categories = Product::query()
-            ->where('tenantId', $tenant->id)
-            ->where('isActive', true)
-            ->whereIn('availabilityMode', ['BOTH', 'ONLINE_ONLY'])
-            ->whereNotNull('category')
-            ->where('category', '!=', '')
-            ->distinct()
-            ->orderBy('category')
-            ->pluck('category');
+        if ($request->expectsJson()) {
+            return response()->json([
+                'total' => $query->count(),
+                'products' => $query->limit(6)->get()->map(fn (Product $product): array => [
+                    'name' => $product->name,
+                    'price' => (float) $product->price,
+                    'image' => $product->imageUrl,
+                    'available' => $this->availableQty($product) > 0,
+                    'url' => route('store.product', [$slug, $product]),
+                ]),
+            ]);
+        }
 
         return $this->storeView('store.show', $tenant, $config, [
-            'products' => $products,
-            'categories' => $categories,
+            'products' => $query->get(),
             'search' => $search,
             'category' => $category,
         ]);
@@ -97,7 +105,7 @@ class StorefrontController extends Controller
 
         return $this->storeView('store.cart', $tenant, $config, [
             'lines' => $this->cart->lines($tenant->id),
-            'subtotal' => $this->cart->subtotal($tenant->id),
+            'totals' => $this->cart->totals($tenant->id, $this->serviceRate()),
         ]);
     }
 
@@ -175,6 +183,18 @@ class StorefrontController extends Controller
             $this->cart->set($tenant->id, $product->id, $qty);
         }
 
+        if ($request->expectsJson()) {
+            $lines = $this->cart->lines($tenant->id);
+
+            return response()->json([
+                'ok' => true,
+                'cartCount' => $this->cart->count($tenant->id),
+                'items' => (object) $this->cart->items($tenant->id),
+                'lineTotals' => (object) $lines->mapWithKeys(fn (array $line): array => [$line['product']->id => $line['lineTotal']])->all(),
+                'subtotal' => (float) $lines->sum('lineTotal'),
+            ]);
+        }
+
         return redirect()
             ->route('store.cart', $slug)
             ->with('status', 'Cart updated.');
@@ -239,12 +259,16 @@ class StorefrontController extends Controller
         }
 
         $deliveryAccount = app(FezDelivery::class)->accountFor($tenant->id);
+        $gateway = app(PaymentManager::class)->active();
+        $takesTransfer = filled($config->bankAccount);
 
         return $this->storeView('store.checkout', $tenant, $config, [
             'lines' => $this->cart->lines($tenant->id),
-            'subtotal' => $this->cart->subtotal($tenant->id),
+            'totals' => $this->cart->totals($tenant->id, $this->serviceRate()),
             'serviceRate' => $this->serviceRate(),
-            'gatewayLabel' => app(PaymentManager::class)->active()->label(),
+            'gatewayLabel' => $gateway->label(),
+            'takesCard' => ! $takesTransfer || $this->takesCard($gateway, $config),
+            'takesTransfer' => $takesTransfer,
             'deliveryAccount' => $deliveryAccount,
             'deliveryStates' => FezDelivery::states(),
         ]);
@@ -265,6 +289,10 @@ class StorefrontController extends Controller
             'recipientAlternatePhone' => ['nullable', 'string', 'max:50'],
             'method' => ['required', 'in:CARD,TRANSFER'],
         ]);
+
+        if ($data['method'] === 'TRANSFER' && blank($config->bankAccount)) {
+            throw ValidationException::withMessages(['method' => 'This shop does not take bank transfers. Choose card instead.']);
+        }
 
         $lines = $this->cart->checkoutLines($tenant->id);
 
@@ -331,6 +359,13 @@ class StorefrontController extends Controller
         }
 
         $this->cart->clear($tenant->id);
+        if ($data['method'] === 'TRANSFER') {
+            Notification::query()->create([
+                'tenantId' => $tenant->id, 'type' => 'NEW_ORDER', 'title' => 'New online order: check for a transfer',
+                'message' => "{$order->customerName} ordered ₦".number_format((float) $order->netAmount, 2)." by bank transfer, reference {$order->paymentRef}. Confirm the payment within ".OnlineReservations::HOURS.' hours or the order is cancelled.',
+                'entityId' => $order->id, 'createdAt' => now(),
+            ]);
+        }
 
         if ($data['method'] === 'CARD' && $gateway->ready()) {
             return redirect()->route('store.pay', ['slug' => $slug, 'ref' => $order->paymentRef]);
@@ -352,7 +387,7 @@ class StorefrontController extends Controller
         ]);
     }
 
-    public function startPayment(string $slug, string $ref, PaymentManager $payments): RedirectResponse
+    public function startPayment(string $slug, string $ref, PaymentManager $payments, OnlineReservations $reservations): RedirectResponse
     {
         [$tenant, $config] = $this->store($slug);
         $order = Order::query()->where('tenantId', $tenant->id)->where('paymentRef', $ref)->where('status', 'PENDING')->firstOrFail();
@@ -364,8 +399,11 @@ class StorefrontController extends Controller
                 return back()->withErrors(['payment' => 'This shop has not finished setting up payouts yet. Please pay by bank transfer, or ask the shop to add their bank account in Settings.']);
             }
 
+            $attempt = $gateway->attemptReference($order->paymentRef);
+            $reservations->rememberAttempt($order, $gateway->name(), $attempt);
             $link = $gateway->checkoutLink([
                 'reference' => $order->paymentRef,
+                'attemptReference' => $attempt,
                 'amount' => (float) $order->netAmount,
                 'email' => (string) $order->customerEmail,
                 'name' => $order->customerName,
@@ -414,10 +452,32 @@ class StorefrontController extends Controller
 
         return $this->storeView('store.order', $tenant, $config, [
             'order' => $order,
+            'paidByCard' => Transaction::query()->where('orderId', $order->id)->where('method', 'CARD')->exists(),
+            'takesCard' => $this->takesCard($gateway, $config),
             'items' => $items,
             'products' => $products,
             'delivery' => Delivery::query()->where('orderId', $order->id)->first(),
+            'releasedUnpaid' => OnlineReservations::wasReleased($order, Transaction::query()->where('orderId', $order->id)->first()),
         ]);
+    }
+
+    private function takesCard(PaymentGateway $gateway, StorefrontConfig $config): bool
+    {
+        return $gateway->ready() && filled($config->{$gateway->subaccountColumn()});
+    }
+
+    /** @return Collection<int, string> */
+    private function categories(string $tenantId): Collection
+    {
+        return Product::query()
+            ->where('tenantId', $tenantId)
+            ->where('isActive', true)
+            ->whereIn('availabilityMode', ['BOTH', 'ONLINE_ONLY'])
+            ->whereNotNull('category')
+            ->where('category', '!=', '')
+            ->distinct()
+            ->orderBy('category')
+            ->pluck('category');
     }
 
     private function storeView(string $view, Tenant $tenant, StorefrontConfig $config, array $data = []): View
@@ -425,6 +485,7 @@ class StorefrontController extends Controller
         return view($view, array_merge($data, [
             'tenant' => $tenant,
             'config' => $config,
+            'categories' => $this->categories($tenant->id),
             'cartCount' => $this->cart->count($tenant->id),
             'cartSubtotal' => $this->cart->subtotal($tenant->id),
             'cartItems' => $this->cart->items($tenant->id),
