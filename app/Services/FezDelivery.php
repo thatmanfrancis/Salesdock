@@ -8,6 +8,7 @@ use App\Models\OrderItem;
 use App\Models\PlatformSetting;
 use App\Models\Product;
 use Carbon\Carbon;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
@@ -60,20 +61,7 @@ class FezDelivery
 
     public function baseUrl(DeliveryAccount $account): string
     {
-        if (filled($account->baseUrl)) {
-            return rtrim((string) $account->baseUrl, '/');
-        }
-
-        $config = PlatformSetting::delivery();
-        $url = $account->environment === 'production'
-            ? (string) $config['production_base_url']
-            : (string) $config['sandbox_base_url'];
-
-        if ($url === '') {
-            throw new RuntimeException('Fez '.($account->environment === 'production' ? 'production' : 'sandbox').' API URL is not configured. Ask SalesDock admin to add it under Platform Admin → Settings → Delivery, or ask Fez for the production base URL.');
-        }
-
-        return rtrim($url, '/');
+        return PlatformSetting::delivery()[$account->environment === 'production' ? 'production_base_url' : 'sandbox_base_url'];
     }
 
     /**
@@ -85,15 +73,25 @@ class FezDelivery
             return ['authToken' => $account->authToken];
         }
 
-        $response = Http::connectTimeout(5)->timeout(25)->acceptJson()->asJson()->post($this->baseUrl($account).'/user/authenticate', [
-            'user_id' => $account->userId,
-            'password' => $account->password,
-        ]);
+        try {
+            $response = Http::connectTimeout(5)->timeout(25)->acceptJson()->asJson()->post($this->baseUrl($account).'/user/authenticate', [
+                'user_id' => $account->userId,
+                'password' => $account->password,
+            ]);
+        } catch (ConnectionException $e) {
+            $message = 'SalesDock could not reach Fez from its server. Try again shortly.';
+            $account->forceFill(['lastError' => $message, 'lastTestedAt' => now()])->save();
+            Log::warning('Fez connection failed', ['tenantId' => $account->tenantId, 'environment' => $account->environment, 'error' => $e->getMessage()]);
+            throw new RuntimeException($message, 503, $e);
+        }
 
         if (! $response->successful()) {
             $message = $this->message($response->json(), 'Fez authentication failed. Check the Fez user ID and password.');
             // A Fez outage is not a bad login, so it must not take the shop's delivery option offline.
             $rejected = $response->clientError() && ! in_array($response->status(), [408, 429], true);
+            if ($rejected) {
+                $message = $this->loginHelp($account, $message);
+            }
             $account->forceFill([
                 'status' => $rejected ? 'ERROR' : $account->status,
                 'lastError' => $message,
@@ -351,6 +349,16 @@ class FezDelivery
         return (array) $response->json();
     }
 
+    /** Fez keeps test and live accounts apart, and rejects a mix-up with the same words as a wrong password. */
+    private function loginHelp(DeliveryAccount $account, string $reason): string
+    {
+        [$chosen, $site, $other] = $account->environment === 'production'
+            ? ['Production (live)', 'businessportal.fezdelivery.co', 'Sandbox']
+            : ['Sandbox (test)', 'b2b-dev.fezdelivery.co', 'Production'];
+
+        return 'Fez said "'.rtrim($reason, '.').'". Environment is set to '.$chosen.', which only accepts accounts opened at '.$site.'. If yours was opened on the other Fez site, change Environment to '.$other.'. Otherwise retype the Fez login and password.';
+    }
+
     private function expiry(mixed $value): Carbon
     {
         if (is_numeric($value)) {
@@ -375,6 +383,12 @@ class FezDelivery
     {
         if (! $body) {
             return $fallback;
+        }
+
+        // A failed booking gives the useful reason per order, such as an empty wallet.
+        $reasons = array_filter((array) ($body['orderNos'] ?? []), fn (mixed $reason): bool => is_string($reason) && $reason !== '');
+        if ($reasons !== []) {
+            return implode(' ', $reasons);
         }
 
         foreach (['message', 'error', 'description'] as $key) {

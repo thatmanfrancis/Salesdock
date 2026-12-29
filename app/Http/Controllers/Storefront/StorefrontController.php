@@ -282,6 +282,11 @@ class StorefrontController extends Controller
                 throw ValidationException::withMessages(['deliveryState' => 'Choose the delivery state and enter the full delivery address for Fez delivery.']);
             }
 
+            // Fez refuses shorter names, which would only surface after the customer has paid.
+            if (mb_strlen(trim($data['customerName'])) < 5) {
+                throw ValidationException::withMessages(['customerName' => 'Enter your first and last name for Fez delivery.']);
+            }
+
             $deliveryAccount = $fez->accountFor($tenant->id);
             if (! $deliveryAccount) {
                 throw ValidationException::withMessages(['deliveryMethod' => 'Fez delivery is not available for this shop. Choose pickup instead.']);

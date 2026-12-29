@@ -102,7 +102,7 @@
                 </label>
                 <label class="ui-field">
                     <span>Production API base URL</span>
-                    <input type="url" name="production_base_url" value="{{ old('production_base_url', $delivery['production_base_url']) }}" placeholder="Ask Fez to confirm">
+                    <input type="url" name="production_base_url" value="{{ old('production_base_url', $delivery['production_base_url']) }}" placeholder="https://api.fezdelivery.co/v1">
                 </label>
                 <label class="ui-field">
                     <span>Fez Business Portal URL</span>
@@ -112,7 +112,7 @@
                     <span>Fez support URL</span>
                     <input type="url" name="support_url" value="{{ old('support_url', $delivery['support_url']) }}" placeholder="https://…">
                 </label>
-                <p class="muted wide" style="margin:0">Webhook URL given to Fez for merchant organisations: <code>{{ $fezWebhook }}</code></p>
+                <p class="muted wide" style="margin:0">Fez sends updates to this SalesDock webhook URL. Enter it in the Fez portal, not in the API boxes above: <code>{{ $fezWebhook }}</code></p>
                 <div class="wide">
                     <button type="submit" data-loading="Saving…"><span data-label>Save delivery settings</span></button>
                 </div>

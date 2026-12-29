@@ -116,8 +116,8 @@ return [
     */
     'fez' => [
         'enabled' => (bool) env('FEZ_ENABLED', true),
-        'sandbox_base_url' => env('FEZ_SANDBOX_BASE_URL', 'https://apisandbox.fezdelivery.co/v1'),
-        'production_base_url' => env('FEZ_PRODUCTION_BASE_URL', ''),
+        'sandbox_base_url' => env('FEZ_SANDBOX_BASE_URL') ?: 'https://apisandbox.fezdelivery.co/v1',
+        'production_base_url' => env('FEZ_PRODUCTION_BASE_URL') ?: 'https://api.fezdelivery.co/v1',
         'portal_url' => env('FEZ_PORTAL_URL', ''),
         'support_url' => env('FEZ_SUPPORT_URL', ''),
     ],

@@ -279,14 +279,13 @@
                             <div class="settings-grid">
                                 <label><span>Environment</span>
                                     <select name="environment">
-                                        <option value="sandbox" @selected(old('environment', $deliveryAccount->environment ?? 'sandbox') === 'sandbox')>Sandbox</option>
-                                        <option value="production" @selected(old('environment', $deliveryAccount->environment ?? 'sandbox') === 'production')>Production</option>
+                                        <option value="sandbox" @selected(old('environment', $deliveryAccount->environment ?? 'sandbox') === 'sandbox')>Sandbox (test account from b2b-dev.fezdelivery.co)</option>
+                                        <option value="production" @selected(old('environment', $deliveryAccount->environment ?? 'sandbox') === 'production')>Production (live account from businessportal.fezdelivery.co)</option>
                                     </select>
                                 </label>
-                                <label><span>Custom API base URL (only if Fez gives you one)</span><input name="baseUrl" value="{{ old('baseUrl', $deliveryAccount->baseUrl) }}" placeholder="Leave blank to use SalesDock's Fez endpoint"></label>
-                                <label><span>Fez user ID</span><input name="fezUserId" value="{{ old('fezUserId') }}" placeholder="{{ $deliveryAccount?->exists ? 'Saved — leave blank to keep' : 'Your Fez Business user ID' }}" autocomplete="off"></label>
+                                <label><span>Fez user ID (usually the email you sign in to Fez with)</span><input name="fezUserId" value="{{ old('fezUserId') }}" placeholder="{{ $deliveryAccount?->exists ? 'Saved: '.$deliveryAccount->maskedUserId().' (leave blank to keep)' : 'Your Fez login' }}" autocomplete="off"></label>
                                 <label><span>Fez password</span><input type="password" name="fezPassword" placeholder="{{ $deliveryAccount?->exists ? 'Saved — leave blank to keep' : 'Your Fez Business password' }}" autocomplete="new-password"></label>
-                                <label><span>Fez secret key (if Fez gave you one)</span><input type="password" name="fezSecretKey" placeholder="{{ $deliveryAccount?->secretKey ? 'Saved — leave blank to keep' : 'Optional until Fez confirms' }}" autocomplete="off"></label>
+                                <label><span>Fez secret key (optional, filled in from Fez when you connect)</span><input type="password" name="fezSecretKey" placeholder="{{ $deliveryAccount?->secretKey ? 'Saved — leave blank to keep' : 'Leave blank' }}" autocomplete="off"></label>
                                 <label><span>Pickup contact name</span><input name="pickupName" value="{{ old('pickupName', $deliveryAccount->pickupName ?: $tenant->name) }}"></label>
                                 <label><span>Pickup phone</span><input name="pickupPhone" value="{{ old('pickupPhone', $deliveryAccount->pickupPhone ?: $tenant->phone) }}"></label>
                                 <label class="wide"><span>Pickup address</span><textarea name="pickupAddress" rows="2">{{ old('pickupAddress', $deliveryAccount->pickupAddress ?: $tenant->address) }}</textarea></label>
@@ -316,7 +315,7 @@
                                 @csrf
                                 <button class="tool" type="submit">Test connection</button>
                             </form>
-                            <p class="hint">Register the callback after saving and testing your Fez account. Fez sends delivery updates here:</p>
+                            <p class="hint">Fez sends delivery updates to the address below. It belongs in the Developers section of your Fez portal, not in any box above. Once Fez is connected, use the button to register it, then check that the same address shows in Fez.</p>
                             <p><code>{{ route('delivery.webhook.account', ['accountId' => $deliveryAccount->id]) }}</code></p>
                             <form method="post" action="{{ route('settings.delivery.webhook') }}" data-busy>
                                 @csrf

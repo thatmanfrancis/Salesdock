@@ -141,7 +141,7 @@
 </head>
 <body>
     <div class="watermark" aria-hidden="true">
-        <img src="{{ asset('salesdock-logo.png') }}" alt="">
+        <img src="{{ asset('salesdock-logo.svg') }}" alt="">
     </div>
 
     <main>

@@ -1,6 +1,6 @@
 // SalesDock Service Worker — POS Offline Mode
 // Version bump this string whenever CSS/JS changes to force cache refresh
-const CACHE    = 'salesdock-v3';
+const CACHE    = 'salesdock-v4';
 const DB_NAME  = 'salesdock-offline';
 const DB_VER   = 1;
 const STORE    = 'pending-sales';
@@ -9,7 +9,7 @@ const STORE    = 'pending-sales';
 const PRECACHE = [
   '/pos',
   '/css/salesdock.css',
-  '/salesdock-logo.png',
+  '/salesdock-logo.svg',
 ];
 
 // ── Install: pre-cache shell ──────────────────────────────────────────────

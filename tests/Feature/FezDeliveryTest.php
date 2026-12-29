@@ -119,7 +119,7 @@ class FezDeliveryTest extends TestCase
         URL::forceScheme('https');
         $url = route('delivery.webhook.account', ['accountId' => $account->id]);
         Http::preventStrayRequests();
-        Http::fake(['https://fez.test/v1/webhooks/store' => Http::response(['status' => 'Success', 'data' => ['webhook' => $url]])]);
+        Http::fake(['https://apisandbox.fezdelivery.co/v1/webhooks/store' => Http::response(['status' => 'Success', 'data' => ['webhook' => $url]])]);
 
         $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user)->post(route('settings.delivery.webhook'))->assertRedirect()->assertSessionHasNoErrors();
 
@@ -134,7 +134,7 @@ class FezDeliveryTest extends TestCase
         URL::forceScheme('https');
         $url = route('delivery.webhook.account', ['accountId' => $account->id]);
         Http::preventStrayRequests();
-        Http::fake(['https://fez.test/v1/webhooks/store' => Http::response(['status' => 'Success', 'data' => [
+        Http::fake(['https://apisandbox.fezdelivery.co/v1/webhooks/store' => Http::response(['status' => 'Success', 'data' => [
             'webhook' => $url, 'webhooks' => [['url' => $url, 'is_active' => 0]],
         ]])]);
 
@@ -174,8 +174,8 @@ class FezDeliveryTest extends TestCase
         [, , $delivery] = $this->shop();
         Http::preventStrayRequests();
         Http::fake([
-            'https://fez.test/v1/orders/*' => Http::response(['status' => 'Success', 'orderDetails' => [['orderNo' => $delivery->providerOrderNo, 'orderStatus' => 'Delivered', 'paymentStatus' => 'paid', 'cost' => '3398.36']]]),
-            'https://fez.test/v1/order/track/*' => Http::response(['order' => ['orderNo' => $delivery->providerOrderNo, 'proofOfDelivery' => 'proof-reference'], 'history' => [['orderStatus' => 'Delivered']]]),
+            'https://apisandbox.fezdelivery.co/v1/orders/*' => Http::response(['status' => 'Success', 'orderDetails' => [['orderNo' => $delivery->providerOrderNo, 'orderStatus' => 'Delivered', 'paymentStatus' => 'paid', 'cost' => '3398.36']]]),
+            'https://apisandbox.fezdelivery.co/v1/order/track/*' => Http::response(['order' => ['orderNo' => $delivery->providerOrderNo, 'proofOfDelivery' => 'proof-reference'], 'history' => [['orderStatus' => 'Delivered']]]),
         ]);
 
         app(DeliveryBooking::class)->refresh($delivery);
@@ -192,7 +192,7 @@ class FezDeliveryTest extends TestCase
     {
         [, , $delivery] = $this->shop();
         Http::preventStrayRequests();
-        Http::fake(['https://fez.test/v1/orders/*' => Http::response(['orderDetails' => [['orderNo' => 'ANOTHER', 'orderStatus' => 'Delivered']]])]);
+        Http::fake(['https://apisandbox.fezdelivery.co/v1/orders/*' => Http::response(['orderDetails' => [['orderNo' => 'ANOTHER', 'orderStatus' => 'Delivered']]])]);
 
         app(DeliveryBooking::class)->refresh($delivery);
 
@@ -207,10 +207,10 @@ class FezDeliveryTest extends TestCase
         $delivery->update(['providerOrderNo' => null, 'status' => 'NOT_BOOKED']);
         Http::preventStrayRequests();
         Http::fake([
-            'https://fez.test/v1/order' => Http::failedConnection(),
-            'https://fez.test/v1/orders/search/*' => Http::response(['data' => ['orderNumber' => 'FEZ-RECOVERED', 'waybillNumber' => $delivery->reference]]),
-            'https://fez.test/v1/orders/FEZ-RECOVERED' => Http::response(['orderDetails' => [['orderNo' => 'FEZ-RECOVERED', 'orderStatus' => 'Pending Pick-Up', 'paymentStatus' => 'paid']]]),
-            'https://fez.test/v1/order/track/*' => Http::response(['history' => []]),
+            'https://apisandbox.fezdelivery.co/v1/order' => Http::failedConnection(),
+            'https://apisandbox.fezdelivery.co/v1/orders/search/*' => Http::response(['data' => ['orderNumber' => 'FEZ-RECOVERED', 'waybillNumber' => $delivery->reference]]),
+            'https://apisandbox.fezdelivery.co/v1/orders/FEZ-RECOVERED' => Http::response(['orderDetails' => [['orderNo' => 'FEZ-RECOVERED', 'orderStatus' => 'Pending Pick-Up', 'paymentStatus' => 'paid']]]),
+            'https://apisandbox.fezdelivery.co/v1/order/track/*' => Http::response(['history' => []]),
         ]);
 
         app(DeliveryBooking::class)->book($delivery);
@@ -219,7 +219,7 @@ class FezDeliveryTest extends TestCase
 
         $this->assertSame('FEZ-RECOVERED', $delivery->fresh()->providerOrderNo);
         $this->assertSame('PENDING_PICKUP', $delivery->fresh()->status);
-        $this->assertCount(1, Http::recorded(fn ($request): bool => $request->method() === 'POST' && $request->url() === 'https://fez.test/v1/order'));
+        $this->assertCount(1, Http::recorded(fn ($request): bool => $request->method() === 'POST' && $request->url() === 'https://apisandbox.fezdelivery.co/v1/order'));
         Http::assertSentCount(4);
     }
 
@@ -228,7 +228,7 @@ class FezDeliveryTest extends TestCase
         [, , $delivery] = $this->shop();
         $delivery->update(['providerOrderNo' => null, 'status' => 'BOOKING_UNCERTAIN']);
         Http::preventStrayRequests();
-        Http::fake(['https://fez.test/v1/orders/search/*' => Http::response(['data' => []])]);
+        Http::fake(['https://apisandbox.fezdelivery.co/v1/orders/search/*' => Http::response(['data' => []])]);
 
         app(DeliveryBooking::class)->book($delivery);
 
@@ -252,15 +252,15 @@ class FezDeliveryTest extends TestCase
         $delivery->update(['providerOrderNo' => null, 'status' => 'NOT_BOOKED']);
         Http::preventStrayRequests();
         Http::fake([
-            'https://fez.test/v1/order' => function ($request) use ($delivery) {
+            'https://apisandbox.fezdelivery.co/v1/order' => function ($request) use ($delivery) {
                 $this->assertSame(0, DB::transactionLevel());
                 $this->assertSame('BOOKING_UNCERTAIN', $delivery->fresh()->status);
                 $this->assertSame($delivery->reference, $request[0]['uniqueID']);
 
                 return Http::response(['orderNos' => [$delivery->reference => 'FEZ-BOOKED']]);
             },
-            'https://fez.test/v1/orders/FEZ-BOOKED' => Http::response(['orderDetails' => [['orderNo' => 'FEZ-BOOKED', 'orderStatus' => 'Pending Payment', 'paymentStatus' => 'unpaid']]]),
-            'https://fez.test/v1/order/track/*' => Http::response(['history' => []]),
+            'https://apisandbox.fezdelivery.co/v1/orders/FEZ-BOOKED' => Http::response(['orderDetails' => [['orderNo' => 'FEZ-BOOKED', 'orderStatus' => 'Pending Payment', 'paymentStatus' => 'unpaid']]]),
+            'https://apisandbox.fezdelivery.co/v1/order/track/*' => Http::response(['history' => []]),
         ]);
 
         app(DeliveryBooking::class)->book($delivery);
@@ -277,7 +277,7 @@ class FezDeliveryTest extends TestCase
         [, , $delivery] = $this->shop();
         $delivery->update(['providerOrderNo' => null, 'status' => 'BOOKING_UNCERTAIN']);
         Http::preventStrayRequests();
-        Http::fake(['https://fez.test/v1/orders/search/*' => Http::response(['data' => []])]);
+        Http::fake(['https://apisandbox.fezdelivery.co/v1/orders/search/*' => Http::response(['data' => []])]);
 
         app(DeliveryBooking::class)->refresh($delivery);
 
@@ -308,8 +308,8 @@ class FezDeliveryTest extends TestCase
         $delivery->update(['status' => 'DELIVERED', 'providerStatus' => 'Delivered', 'deliveredAt' => now()]);
         Http::preventStrayRequests();
         Http::fake([
-            'https://fez.test/v1/orders/*' => Http::response(['orderDetails' => [['orderNo' => $delivery->providerOrderNo, 'orderStatus' => 'Picked-Up', 'paymentStatus' => 'paid']]]),
-            'https://fez.test/v1/order/track/*' => Http::response(['history' => []]),
+            'https://apisandbox.fezdelivery.co/v1/orders/*' => Http::response(['orderDetails' => [['orderNo' => $delivery->providerOrderNo, 'orderStatus' => 'Picked-Up', 'paymentStatus' => 'paid']]]),
+            'https://apisandbox.fezdelivery.co/v1/order/track/*' => Http::response(['history' => []]),
         ]);
 
         app(DeliveryBooking::class)->refresh($delivery);
@@ -362,8 +362,8 @@ class FezDeliveryTest extends TestCase
         $delivery->update(['status' => 'DELIVERED', 'paymentStatus' => 'unpaid', 'lastError' => 'Waiting for Fez wallet']);
         Http::preventStrayRequests();
         Http::fake([
-            'https://fez.test/v1/orders/*' => Http::response(['orderDetails' => [['orderNo' => $delivery->providerOrderNo, 'orderStatus' => 'Delivered', 'paymentStatus' => 'paid']]]),
-            'https://fez.test/v1/order/track/*' => Http::response(['order' => ['orderNo' => $delivery->providerOrderNo, 'proofOfDelivery' => 'signed-proof']]),
+            'https://apisandbox.fezdelivery.co/v1/orders/*' => Http::response(['orderDetails' => [['orderNo' => $delivery->providerOrderNo, 'orderStatus' => 'Delivered', 'paymentStatus' => 'paid']]]),
+            'https://apisandbox.fezdelivery.co/v1/order/track/*' => Http::response(['order' => ['orderNo' => $delivery->providerOrderNo, 'proofOfDelivery' => 'signed-proof']]),
         ]);
 
         (new RefreshFezDelivery($delivery->id))->handle(app(DeliveryBooking::class));
@@ -384,14 +384,14 @@ class FezDeliveryTest extends TestCase
         ]);
         Http::preventStrayRequests();
         Http::fake([
-            'https://fez.test/v1/order' => Http::response(['orderNos' => [$delivery->reference => 'FEZ-ABUJA']]),
-            'https://fez.test/v1/orders/*' => Http::response(['orderDetails' => [['orderNo' => 'FEZ-ABUJA', 'orderStatus' => 'Pending Pick-Up', 'paymentStatus' => 'paid']]]),
-            'https://fez.test/v1/order/track/*' => Http::response(['history' => []]),
+            'https://apisandbox.fezdelivery.co/v1/order' => Http::response(['orderNos' => [$delivery->reference => 'FEZ-ABUJA']]),
+            'https://apisandbox.fezdelivery.co/v1/orders/*' => Http::response(['orderDetails' => [['orderNo' => 'FEZ-ABUJA', 'orderStatus' => 'Pending Pick-Up', 'paymentStatus' => 'paid']]]),
+            'https://apisandbox.fezdelivery.co/v1/order/track/*' => Http::response(['history' => []]),
         ]);
 
         app(DeliveryBooking::class)->book($delivery);
 
-        Http::assertSent(fn ($request): bool => $request->url() === 'https://fez.test/v1/order'
+        Http::assertSent(fn ($request): bool => $request->url() === 'https://apisandbox.fezdelivery.co/v1/order'
             && $request[0]['recipientState'] === 'FCT' && $request[0]['pickUpState'] === 'FCT'
             && $request[0]['weight'] === 3 && $request[0]['waybillNumber'] === $delivery->reference);
     }
@@ -409,8 +409,8 @@ class FezDeliveryTest extends TestCase
 
         Http::preventStrayRequests();
         Http::fake([
-            'https://fez.test/v1/orders/*' => Http::response(['orderDetails' => [['orderNo' => $delivery->providerOrderNo, 'orderStatus' => 'Not Delivered', 'paymentStatus' => 'paid']]]),
-            'https://fez.test/v1/order/track/*' => Http::response(['history' => []]),
+            'https://apisandbox.fezdelivery.co/v1/orders/*' => Http::response(['orderDetails' => [['orderNo' => $delivery->providerOrderNo, 'orderStatus' => 'Not Delivered', 'paymentStatus' => 'paid']]]),
+            'https://apisandbox.fezdelivery.co/v1/order/track/*' => Http::response(['history' => []]),
         ]);
         $this->travel(2)->hours();
         app(DeliveryBooking::class)->refresh($delivery->fresh());
@@ -458,6 +458,11 @@ class FezDeliveryTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_saved_login_is_shown_masked(): void
+    {
+        $this->assertSame('ow•••@example.test', (new DeliveryAccount(['userId' => 'owner@example.test']))->maskedUserId());
+    }
+
     #[TestWith([200, true, 'CONNECTED'])]
     #[TestWith([401, false, 'ERROR'])]
     public function test_enabling_tests_the_connection_first(int $response, bool $enabled, string $status): void
@@ -465,12 +470,12 @@ class FezDeliveryTest extends TestCase
         [$user, $account] = $this->shop();
         $account->update(['enabled' => false]);
         Http::preventStrayRequests();
-        Http::fake(['https://fez.test/v1/user/authenticate' => Http::response($response === 200
+        Http::fake(['https://apisandbox.fezdelivery.co/v1/user/authenticate' => Http::response($response === 200
             ? ['authDetails' => ['authToken' => 'new-token'], 'orgDetails' => ['secret-key' => 'new-secret']]
             : ['status' => 'Error', 'description' => 'Invalid login'], $response)]);
 
         $result = $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user)->post(route('settings.delivery'), [
-            'environment' => 'sandbox', 'baseUrl' => 'https://fez.test/v1', 'enabled' => 1, 'pickupAddress' => '2 Test Road', 'pickupState' => 'Lagos',
+            'environment' => 'sandbox', 'enabled' => 1, 'pickupAddress' => '2 Test Road', 'pickupState' => 'Lagos',
         ]);
 
         $enabled ? $result->assertSessionHasNoErrors() : $result->assertSessionHasErrors('fezUserId');
@@ -484,7 +489,7 @@ class FezDeliveryTest extends TestCase
         [, $account] = $this->shop();
         $account->update(['status' => 'CONNECTED']);
         Http::preventStrayRequests();
-        Http::fake(['https://fez.test/v1/user/authenticate' => Http::response([], 503)]);
+        Http::fake(['https://apisandbox.fezdelivery.co/v1/user/authenticate' => Http::response([], 503)]);
 
         try {
             app(FezDelivery::class)->authenticate($account, true);
@@ -506,6 +511,68 @@ class FezDeliveryTest extends TestCase
         $this->assertNull($delivery->fill(['status' => 'DELIVERED'])->refundReminder());
     }
 
+    public function test_saved_webhook_address_is_never_used_as_the_fez_api_address(): void
+    {
+        [$user, $account] = $this->shop();
+        $account->update(['baseUrl' => 'https://test.salesdock.ng/delivery/webhook/fez', 'enabled' => false, 'status' => 'ERROR']);
+        Http::preventStrayRequests();
+        Http::fake(['https://apisandbox.fezdelivery.co/v1/user/authenticate' => Http::response(['authDetails' => ['authToken' => 'new-token'], 'orgDetails' => ['secret-key' => 'new-secret']])]);
+
+        $this->withoutMiddleware(ShareWorkspace::class)->actingAs($user)->post(route('settings.delivery'), [
+            'environment' => 'sandbox', 'baseUrl' => 'https://test.salesdock.ng/delivery/webhook/fez',
+        ])->assertSessionHasNoErrors()->assertSessionHas('status', fn (string $status): bool => str_starts_with($status, 'Fez is connected.'));
+
+        $this->assertNull($account->fresh()->baseUrl);
+        $this->assertSame('CONNECTED', $account->fresh()->status);
+        $this->assertFalse($account->fresh()->enabled);
+        Http::assertSentCount(1);
+    }
+
+    public function test_live_account_logs_in_at_the_live_fez_address(): void
+    {
+        [, $account] = $this->shop();
+        $account->update(['environment' => 'production']);
+        Http::preventStrayRequests();
+        Http::fake(['https://api.fezdelivery.co/v1/user/authenticate' => Http::response(['authDetails' => ['authToken' => 'live-token']])]);
+
+        app(FezDelivery::class)->authenticate($account, true);
+
+        $this->assertSame('live-token', $account->fresh()->authToken);
+    }
+
+    public function test_rejected_login_explains_that_test_and_live_accounts_differ(): void
+    {
+        [, $account] = $this->shop();
+        Http::preventStrayRequests();
+        Http::fake(['https://apisandbox.fezdelivery.co/v1/user/authenticate' => Http::response(['status' => 'Error', 'description' => 'Invalid username or password'], 400)]);
+
+        $this->expectExceptionMessage('change Environment to Production');
+        app(FezDelivery::class)->authenticate($account, true);
+    }
+
+    public function test_unreachable_fez_is_reported_plainly(): void
+    {
+        [, $account] = $this->shop();
+        Http::preventStrayRequests();
+        Http::fake(['https://apisandbox.fezdelivery.co/v1/user/authenticate' => Http::failedConnection()]);
+
+        $this->expectExceptionMessage('SalesDock could not reach Fez from its server.');
+        app(FezDelivery::class)->authenticate($account, true);
+    }
+
+    public function test_failed_booking_shows_the_reason_fez_gave_for_that_order(): void
+    {
+        [, , $delivery] = $this->shop();
+        $delivery->update(['providerOrderNo' => null, 'status' => 'NOT_BOOKED']);
+        Http::preventStrayRequests();
+        Http::fake(['https://apisandbox.fezdelivery.co/v1/order' => Http::response(['status' => 'Error', 'description' => 'Error creating orders', 'orderNos' => [$delivery->reference => 'Insufficient wallet balance']], 400)]);
+
+        app(DeliveryBooking::class)->book($delivery);
+
+        $this->assertSame('BOOKING_FAILED', $delivery->fresh()->status);
+        $this->assertSame('Insufficient wallet balance', $delivery->fresh()->lastError);
+    }
+
     /** @return array{User, DeliveryAccount, Delivery} */
     private function shop(): array
     {
@@ -513,7 +580,7 @@ class FezDeliveryTest extends TestCase
         $role = Role::query()->create(['tenantId' => $tenant->id, 'name' => 'Owner', 'role' => 'ADMIN', 'permissions' => []]);
         $user = User::query()->create(['tenantId' => $tenant->id, 'roleId' => $role->id, 'name' => 'Owner', 'email' => $tenant->slug.'@example.test']);
         $account = DeliveryAccount::query()->create([
-            'tenantId' => $tenant->id, 'environment' => 'sandbox', 'baseUrl' => 'https://fez.test/v1',
+            'tenantId' => $tenant->id, 'environment' => 'sandbox',
             'userId' => 'sandbox-user', 'password' => 'sandbox-password', 'secretKey' => 'test-signing-secret',
             'authToken' => 'sandbox-token', 'tokenExpiresAt' => now()->addHour(), 'enabled' => true,
         ]);

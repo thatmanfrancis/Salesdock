@@ -60,6 +60,14 @@ class DeliveryAccount extends Model
         return $this->enabled && filled($this->userId) && filled($this->password);
     }
 
+    /** Enough of the saved login to recognise it, without showing it in full. */
+    public function maskedUserId(): string
+    {
+        [$name, $domain] = array_pad(explode('@', (string) $this->userId, 2), 2, null);
+
+        return mb_substr($name, 0, 2).'•••'.($domain !== null ? '@'.$domain : '');
+    }
+
     /** Customers only see Fez once the login has worked and Fez knows where to collect from. */
     public function readyForCheckout(): bool
     {

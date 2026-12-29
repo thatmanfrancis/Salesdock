@@ -28,7 +28,7 @@
         .site-nav { position: sticky; top: 0; z-index: 40; background: rgba(255,255,255,.96); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); }
         .site-nav .inner { display: flex; align-items: center; gap: 1.5rem; height: 4rem; }
         .site-nav .logo { flex-shrink: 0; }
-        .site-nav .logo img { display: block; height: 3.25rem; width: auto; }
+        .site-nav .logo img { display: block; height: 2.25rem; width: auto; }
         .site-nav ul { display: flex; gap: 1.5rem; list-style: none; margin-left: auto; }
         .site-nav ul a { font-size: 0.9rem; font-weight: 500; color: var(--mid); }
         .site-nav ul a:hover, .site-nav ul a[aria-current="page"] { color: var(--green); }
@@ -58,7 +58,7 @@
         .site-footer { padding: 2.5rem 0 2rem; background: var(--dark); color: #9ca3af; font-size: 0.875rem; }
         .site-footer .inner { display: flex; justify-content: space-between; align-items: center; gap: 1.5rem; flex-wrap: wrap; }
         .site-footer .brand { display: flex; align-items: center; gap: 0.6rem; color: #fff; font-weight: 700; }
-        .site-footer .brand img { height: 4rem; width: auto; padding: 0.4rem 0.6rem; background: #e5fff6; border-radius: 0.5rem; }
+        .site-footer .brand img { height: 3rem; width: auto; padding: 0.4rem 0.6rem; background: #e5fff6; border-radius: 0.5rem; }
         .site-footer nav { display: flex; gap: 1.25rem; flex-wrap: wrap; }
         .site-footer nav a:hover { color: #fff; }
         .site-footer .copy { width: 100%; text-align: center; font-size: 0.8125rem; padding-top: 1.5rem; margin-top: 1.5rem; border-top: 1px solid rgba(255,255,255,.1); }
@@ -81,7 +81,7 @@
     @include('partials.meta-pixel-noscript')
     <header class="site-nav">
         <div class="container inner">
-            <a href="{{ route('home') }}" class="logo"><img src="{{ asset('salesdock-logo.png') }}" alt="SalesDock"></a>
+            <a href="{{ route('home') }}" class="logo"><img src="{{ asset('salesdock-logo.svg') }}" alt="SalesDock"></a>
             <ul>
                 <li><a href="{{ route('home') }}">Home</a></li>
                 <li><a href="{{ route('help') }}" @if (request()->routeIs('help')) aria-current="page" @endif>Help &amp; contact</a></li>
@@ -121,7 +121,7 @@
     <footer class="site-footer">
         <div class="container">
             <div class="inner">
-                <div class="brand"><img src="{{ asset('salesdock-logo.png') }}" alt="SalesDock"><span>SalesDock</span></div>
+                <div class="brand"><img src="{{ asset('salesdock-logo.svg') }}" alt="SalesDock"><span>SalesDock</span></div>
                 <nav>
                     <a href="{{ route('home') }}">Home</a>
                     <a href="{{ route('help') }}">Help &amp; contact</a>

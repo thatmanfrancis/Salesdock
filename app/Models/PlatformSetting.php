@@ -414,11 +414,32 @@ class PlatformSetting extends Model
 
         return [
             'enabled' => array_key_exists('enabled', $saved) ? (bool) $saved['enabled'] : (bool) config('services.fez.enabled', true),
-            'sandbox_base_url' => rtrim((string) ($saved['sandbox_base_url'] ?? config('services.fez.sandbox_base_url', 'https://apisandbox.fezdelivery.co/v1')), '/'),
-            'production_base_url' => rtrim((string) ($saved['production_base_url'] ?? config('services.fez.production_base_url', '')), '/'),
+            'sandbox_base_url' => static::fezApiUrl($saved['sandbox_base_url'] ?? null, (string) config('services.fez.sandbox_base_url'), 'https://apisandbox.fezdelivery.co/v1'),
+            'production_base_url' => static::fezApiUrl($saved['production_base_url'] ?? null, (string) config('services.fez.production_base_url'), 'https://api.fezdelivery.co/v1'),
             'portal_url' => trim((string) ($saved['portal_url'] ?? config('services.fez.portal_url', ''))),
             'support_url' => trim((string) ($saved['support_url'] ?? config('services.fez.support_url', ''))),
         ];
+    }
+
+    /** Fez logins may only be sent to Fez, never to SalesDock's own webhook address or another site. */
+    public static function isFezApiUrl(?string $url): bool
+    {
+        $host = strtolower((string) parse_url((string) $url, PHP_URL_HOST));
+
+        return parse_url((string) $url, PHP_URL_SCHEME) === 'https'
+            && ($host === 'fezdelivery.co' || str_ends_with($host, '.fezdelivery.co'));
+    }
+
+    /** The first usable Fez address, so a blank or mistyped setting cannot break every shop. */
+    private static function fezApiUrl(?string ...$candidates): string
+    {
+        foreach ($candidates as $candidate) {
+            if (static::isFezApiUrl($candidate)) {
+                return rtrim((string) $candidate, '/');
+            }
+        }
+
+        return '';
     }
 
     /**

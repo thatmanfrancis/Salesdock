@@ -1813,10 +1813,15 @@ class PlatformController extends MerchantController
 
     public function updateDelivery(Request $request)
     {
+        $fezAddress = function (string $attribute, mixed $value, Closure $fail): void {
+            if (! PlatformSetting::isFezApiUrl((string) $value)) {
+                $fail('Enter a Fez API address on fezdelivery.co, or leave it blank to use the standard one. The SalesDock webhook URL does not go here.');
+            }
+        };
         $data = $request->validate([
             'enabled' => ['nullable', 'boolean'],
-            'sandbox_base_url' => ['nullable', 'url', 'max:255'],
-            'production_base_url' => ['nullable', 'url', 'max:255'],
+            'sandbox_base_url' => ['nullable', 'url', 'max:255', $fezAddress],
+            'production_base_url' => ['nullable', 'url', 'max:255', $fezAddress],
             'portal_url' => ['nullable', 'url', 'max:500'],
             'support_url' => ['nullable', 'url', 'max:500'],
         ]);

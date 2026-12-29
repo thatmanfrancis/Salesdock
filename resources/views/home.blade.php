@@ -23,7 +23,7 @@
     <!-- JSON-LD Structured Data -->
     @verbatim
     <script type="application/ld+json">
-    {"@context":"https://schema.org","@type":"Organization","@id":"https://salesdock.ng/#organization","name":"SalesDock","legalName":"The Town Growers Hub Ltd","url":"https://salesdock.ng","logo":{"@type":"ImageObject","url":"https://salesdock.ng/salesdock-logo.png"},"description":"POS, inventory management, and online store software for retail businesses in Nigeria.","address":{"@type":"PostalAddress","addressCountry":"NG"},"contactPoint":{"@type":"ContactPoint","contactType":"sales","email":"hello@salesdock.ng","areaServed":"NG","availableLanguage":["en"]}}
+    {"@context":"https://schema.org","@type":"Organization","@id":"https://salesdock.ng/#organization","name":"SalesDock","legalName":"The Town Growers Hub Ltd","url":"https://salesdock.ng","logo":{"@type":"ImageObject","url":"https://salesdock.ng/salesdock-logo.svg"},"description":"POS, inventory management, and online store software for retail businesses in Nigeria.","address":{"@type":"PostalAddress","addressCountry":"NG"},"contactPoint":{"@type":"ContactPoint","contactType":"sales","email":"hello@salesdock.ng","areaServed":"NG","availableLanguage":["en"]}}
     </script>
     <script type="application/ld+json">
     {"@context":"https://schema.org","@type":"SoftwareApplication","name":"SalesDock","operatingSystem":"Android, iOS, Windows, Web","applicationCategory":"BusinessApplication","applicationSubCategory":"Point of Sale Software","url":"https://salesdock.ng","description":"Retail POS, inventory management, and synced online storefront software for Nigerian businesses. Works offline and syncs on reconnect.","publisher":{"@id":"https://salesdock.ng/#organization"},"featureList":["Offline-capable point of sale","Real-time inventory tracking","Synced online storefront","Multi-branch support","Staff PIN-level access controls","Register audit logs"]}
@@ -85,7 +85,7 @@
         .mobile-menu ul a { font-size: 1rem; font-weight: 600; color: var(--mid); display: block; padding: 0.4rem 0; }
         .land-nav .inner { display: flex; align-items: center; gap: 2rem; height: 4rem; }
         .land-logo { display: flex; align-items: center; flex-shrink: 0; }
-        .land-logo img { height: 3.25rem; width: auto; }
+        .land-logo img { height: 2.25rem; width: auto; }
         .land-links { display: flex; gap: 1.75rem; list-style: none; margin-left: auto; }
         .land-links a { font-size: 0.9rem; font-weight: 500; color: var(--mid); transition: color .15s; }
         .land-links a:hover { color: var(--green); }
@@ -199,7 +199,7 @@
         .land-footer { padding: 3rem 0 2rem; background: var(--dark); color: #9ca3af; }
         .footer-inner { display: flex; justify-content: space-between; align-items: center; gap: 2rem; flex-wrap: wrap; }
         .footer-logo  { display: flex; align-items: center; gap: 0.6rem; color: #fff; font-weight: 700; }
-        .footer-logo img { height: 4rem; width: auto; padding: 0.4rem 0.6rem; background: #e5fff6; border-radius: 0.5rem; }
+        .footer-logo img { height: 3rem; width: auto; padding: 0.4rem 0.6rem; background: #e5fff6; border-radius: 0.5rem; }
         .footer-links { display: flex; gap: 1.5rem; flex-wrap: wrap; font-size: 0.875rem; }
         .footer-links a:hover { color: #fff; }
         .footer-copy { width: 100%; text-align: center; font-size: 0.8125rem; padding-top: 2rem; border-top: 1px solid rgba(255,255,255,.1); margin-top: 2rem; }
@@ -214,6 +214,10 @@
             .footer-inner { flex-direction: column; text-align: center; }
         }
         @media (max-width: 560px) {
+            .land-nav .inner { gap: 0.75rem; }
+            .land-logo img { height: 1.75rem; }
+            .land-nav-actions { margin-left: auto; }
+            .nav-toggle { margin-left: 0; }
             .hero-preview-inner { grid-template-columns: 1fr; }
             .pricing-card.popular { margin-top: 0; }
         }
@@ -226,7 +230,7 @@
 <header class="land-nav">
     <div class="container inner">
         <a href="/" class="land-logo">
-            <img src="{{ asset('salesdock-logo.png') }}" alt="SalesDock">
+            <img src="{{ asset('salesdock-logo.svg') }}" alt="SalesDock">
         </a>
         <ul class="land-links">
             <li><a href="#features">Features</a></li>
@@ -585,7 +589,7 @@
     <div class="container">
         <div class="footer-inner">
             <div class="footer-logo">
-                <img src="{{ asset('salesdock-logo.png') }}" alt="SalesDock">
+                <img src="{{ asset('salesdock-logo.svg') }}" alt="SalesDock">
                 <span>SalesDock</span>
             </div>
             <div class="footer-links">

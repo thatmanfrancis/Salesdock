@@ -24,7 +24,6 @@ class DeliveryController extends MerchantController
 
         $data = $request->validate([
             'environment' => ['required', 'in:sandbox,production'],
-            'baseUrl' => ['nullable', 'url', 'max:255'],
             'fezUserId' => ['nullable', 'string', 'max:255'],
             'fezPassword' => ['nullable', 'string', 'max:255'],
             'fezSecretKey' => ['nullable', 'string', 'max:255'],
@@ -57,12 +56,12 @@ class DeliveryController extends MerchantController
             || $password !== $account->password
             || $secret !== $account->secretKey
             || ($data['environment'] !== $account->environment)
-            || (($data['baseUrl'] ?? null) !== $account->baseUrl);
+            || filled($account->baseUrl);
 
         $account->forceFill([
             'provider' => 'FEZ',
             'environment' => $data['environment'],
-            'baseUrl' => $data['baseUrl'] ?? null,
+            'baseUrl' => null,
             'userId' => $userId,
             'password' => $password,
             'secretKey' => $secret,
@@ -80,19 +79,22 @@ class DeliveryController extends MerchantController
             'lastError' => $credentialsChanged ? null : $account->lastError,
         ])->save();
 
-        if ($account->enabled && $account->status !== 'CONNECTED') {
+        if ($account->status !== 'CONNECTED') {
+            $wanted = $account->enabled;
             try {
                 $fez->authenticate($account, true);
             } catch (\Throwable $e) {
                 $account->forceFill(['enabled' => false])->save();
 
-                return redirect()->route('settings', ['section' => 'delivery'])->withErrors(['fezUserId' => 'Your settings were saved, but Fez was not switched on at checkout because the connection test failed: '.$e->getMessage()]);
+                return redirect()->route('settings', ['section' => 'delivery'])->withErrors(['fezUserId' => 'Your settings were saved, but Fez is not connected. '.$e->getMessage()]);
             }
 
-            return redirect()->route('settings', ['section' => 'delivery'])->with('status', 'Fez connection tested and switched on at checkout. Keep your Fez wallet funded, because SalesDock does not collect delivery top-ups.');
+            return redirect()->route('settings', ['section' => 'delivery'])->with('status', $wanted
+                ? 'Fez is connected and switched on at checkout. Keep your Fez wallet funded, because SalesDock does not collect delivery top-ups.'
+                : 'Fez is connected. Tick "Enable Fez delivery at checkout" and save when you want customers to use it.');
         }
 
-        return redirect()->route('settings', ['section' => 'delivery'])->with('status', 'Fez delivery settings saved. Use Test connection to confirm your own Fez Business account works. Funding stays in Fez — SalesDock does not collect delivery top-ups.');
+        return redirect()->route('settings', ['section' => 'delivery'])->with('status', 'Fez delivery settings saved. Funding stays in Fez — SalesDock does not collect delivery top-ups.');
     }
 
     public function testAccount(FezDelivery $fez): RedirectResponse

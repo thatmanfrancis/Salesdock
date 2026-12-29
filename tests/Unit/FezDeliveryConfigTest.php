@@ -30,7 +30,7 @@ class FezDeliveryConfigTest extends TestCase
         PlatformSetting::writeDelivery([
             'enabled' => false,
             'sandbox_base_url' => 'https://apisandbox.fezdelivery.co/v1/',
-            'production_base_url' => 'https://api.example.test/v1/',
+            'production_base_url' => 'https://api.fezdelivery.co/v1/',
             'portal_url' => 'https://portal.example.test',
             'support_url' => 'https://support.example.test',
         ]);
@@ -38,7 +38,7 @@ class FezDeliveryConfigTest extends TestCase
         $config = PlatformSetting::delivery();
         $this->assertFalse($config['enabled']);
         $this->assertSame('https://apisandbox.fezdelivery.co/v1', $config['sandbox_base_url']);
-        $this->assertSame('https://api.example.test/v1', $config['production_base_url']);
+        $this->assertSame('https://api.fezdelivery.co/v1', $config['production_base_url']);
         $this->assertSame('https://portal.example.test', $config['portal_url']);
     }
 
@@ -56,7 +56,7 @@ class FezDeliveryConfigTest extends TestCase
     public function test_quote_uses_vat_inclusive_total(): void
     {
         Http::fake([
-            'https://fez.test/v1/order/cost' => Http::response([
+            'https://apisandbox.fezdelivery.co/v1/order/cost' => Http::response([
                 'data' => ['cost' => 4500, 'vat' => 337.5, 'totalCost' => 4837.5],
             ]),
         ]);
@@ -64,7 +64,7 @@ class FezDeliveryConfigTest extends TestCase
         $account = new DeliveryAccount([
             'tenantId' => 'tenant-1',
             'environment' => 'sandbox',
-            'baseUrl' => 'https://fez.test/v1',
+
             'userId' => 'merchant-user',
             'password' => 'secret',
             'secretKey' => 'org-secret',
@@ -76,7 +76,7 @@ class FezDeliveryConfigTest extends TestCase
         $quote = app(FezDelivery::class)->quote($account, 'Lagos', 'Lagos', 2.5);
 
         $this->assertSame(4837.5, $quote['totalCost']);
-        Http::assertSent(fn ($request): bool => $request->url() === 'https://fez.test/v1/order/cost'
+        Http::assertSent(fn ($request): bool => $request->url() === 'https://apisandbox.fezdelivery.co/v1/order/cost'
             && $request->hasHeader('secret-key', 'org-secret')
             && $request['state'] === 'Lagos'
             && $request['weight'] === 3);
@@ -90,5 +90,18 @@ class FezDeliveryConfigTest extends TestCase
 
         $this->assertTrue(app(FezDelivery::class)->webhookSignatureValid($account, 'FEZ123', 'Delivered', '1720000000', $signature));
         $this->assertFalse(app(FezDelivery::class)->webhookSignatureValid($account, 'FEZ123', 'Delivered', '1720000000', 'bad'));
+    }
+
+    public function test_blank_or_mistaken_api_addresses_fall_back_to_fez(): void
+    {
+        PlatformSetting::writeDelivery([
+            'sandbox_base_url' => 'https://test.salesdock.ng/delivery/webhook/fez',
+            'production_base_url' => '',
+        ]);
+
+        $this->assertSame('https://apisandbox.fezdelivery.co/v1', PlatformSetting::delivery()['sandbox_base_url']);
+        $this->assertSame('https://api.fezdelivery.co/v1', PlatformSetting::delivery()['production_base_url']);
+        $this->assertFalse(PlatformSetting::isFezApiUrl('https://fezdelivery.co.example.test/v1'));
+        $this->assertFalse(PlatformSetting::isFezApiUrl('http://api.fezdelivery.co/v1'));
     }
 }

@@ -125,14 +125,14 @@ class AuthMail
 
     /**
      * Inline the same SalesDock mark used in the app header.
-     * Email clients need a raster, so we send a smaller copy of public/salesdock-logo.png.
+     * Email clients need a raster, so we send a PNG rendered from public/salesdock-logo.svg.
      *
      * @return array{content: string, mime_type: string, cid: string}
      */
     private static function inlineLogo(): array
     {
         $png = public_path('SalesDock-email.png');
-        $svg = public_path('SalesDock.svg');
+        $svg = public_path('salesdock-logo.svg');
         $path = is_file($png) ? $png : $svg;
         $bytes = is_file($path) ? (string) file_get_contents($path) : '';
         $mime = str_ends_with(strtolower($path), '.png')

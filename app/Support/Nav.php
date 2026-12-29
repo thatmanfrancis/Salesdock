@@ -22,7 +22,7 @@ class Nav
         $visible = [];
         foreach (self::store() as $item) {
             if (self::visible($role, $item, $permissions, $roleName) && PlanFeatures::covers($item['href'], $features)) {
-                $visible[] = [$item['href'], $item['label']];
+                $visible[] = [$item['href'], $item['label'], $item['group']];
             }
         }
 
@@ -120,9 +120,13 @@ class Nav
             'path' => $pair[0],
             'label' => $pair[1],
             'icon' => $pair[0],
+            'group' => $pair[2] ?? null,
         ], $pairs);
     }
 
+    /**
+     * The sidebar order: daily work first, rarely opened pages last. Keep each group's items together.
+     */
     private static function store(): array
     {
         $all = ['CASHIER', 'SUPERVISOR', 'MANAGER', 'ADMIN', 'SUPER_ADMIN'];
@@ -130,30 +134,30 @@ class Nav
         $manager = ['MANAGER', 'ADMIN', 'SUPER_ADMIN'];
 
         return [
-            ['href' => '/dashboard', 'label' => 'Dashboard', 'roles' => $all, 'permission' => null],
-            ['href' => '/pos', 'label' => 'POS Terminal', 'roles' => ['CASHIER', 'SUPERVISOR', 'ADMIN'], 'permission' => 'canUsePOS'],
-            ['href' => '/orders', 'label' => 'Orders', 'roles' => $all, 'permission' => 'canManageOrders'],
-            ['href' => '/products', 'label' => 'Products', 'roles' => $all, 'permission' => 'canManageProducts'],
-            ['href' => '/customers', 'label' => 'Customers', 'roles' => $supervisor, 'permission' => 'canManageCustomers'],
-            ['href' => '/refunds', 'label' => 'Refunds', 'roles' => $supervisor, 'permission' => 'canProcessRefunds'],
-            ['href' => '/inventory', 'label' => 'Inventory', 'roles' => $supervisor, 'permission' => 'canManageInventory'],
-            ['href' => '/suppliers', 'label' => 'Suppliers', 'roles' => $supervisor, 'permission' => 'canManageSuppliers'],
-            ['href' => '/promotions', 'label' => 'Promotions', 'roles' => $supervisor, 'permission' => 'canManagePromotions'],
-            ['href' => '/financials/ledger', 'label' => 'Financials', 'roles' => $manager, 'permission' => 'canManageFinancials'],
-            ['href' => '/financials/tax-filings', 'label' => 'Tax Filings', 'roles' => ['ADMIN'], 'permission' => 'canManageFinancials'],
-            ['href' => '/expenses', 'label' => 'Expenses', 'roles' => $manager, 'permission' => 'canManageFinancials'],
-            ['href' => '/analytics', 'label' => 'Analytics', 'roles' => $supervisor, 'permission' => 'canViewAnalytics'],
-            ['href' => '/staff', 'label' => 'Staff', 'roles' => $supervisor, 'permission' => 'canManageStaff'],
-            ['href' => '/payroll', 'label' => 'Payroll', 'roles' => $supervisor, 'permission' => 'canManagePayroll'],
-            ['href' => '/branches', 'label' => 'Branches', 'roles' => $manager, 'permission' => 'canManageBranches'],
-            ['href' => '/settings', 'label' => 'Settings', 'roles' => $manager, 'permission' => 'canManageSettings'],
-            ['href' => '/audit-logs', 'label' => 'Audit Logs', 'roles' => $manager, 'permission' => null],
-            ['href' => '/activity-logs', 'label' => 'Activity Logs', 'roles' => $supervisor, 'permission' => null],
-            ['href' => '/roles', 'label' => 'Roles', 'roles' => $manager, 'permission' => 'canManageRoles'],
-            ['href' => '/notifications', 'label' => 'Notifications', 'roles' => $all, 'permission' => null],
-            ['href' => '/support', 'label' => 'Support', 'roles' => $all, 'permission' => null],
-            ['href' => '/profile', 'label' => 'Profile', 'roles' => $all, 'permission' => null],
-            ['href' => '/billing', 'label' => 'Billing', 'roles' => $all, 'permission' => null],
+            ['href' => '/dashboard', 'label' => 'Dashboard', 'group' => null, 'roles' => $all, 'permission' => null],
+            ['href' => '/pos', 'label' => 'POS Terminal', 'group' => 'Sell', 'roles' => ['CASHIER', 'SUPERVISOR', 'ADMIN'], 'permission' => 'canUsePOS'],
+            ['href' => '/orders', 'label' => 'Orders', 'group' => 'Sell', 'roles' => $all, 'permission' => 'canManageOrders'],
+            ['href' => '/customers', 'label' => 'Customers', 'group' => 'Sell', 'roles' => $supervisor, 'permission' => 'canManageCustomers'],
+            ['href' => '/refunds', 'label' => 'Refunds', 'group' => 'Sell', 'roles' => $supervisor, 'permission' => 'canProcessRefunds'],
+            ['href' => '/promotions', 'label' => 'Promotions', 'group' => 'Sell', 'roles' => $supervisor, 'permission' => 'canManagePromotions'],
+            ['href' => '/products', 'label' => 'Products', 'group' => 'Stock', 'roles' => $all, 'permission' => 'canManageProducts'],
+            ['href' => '/inventory', 'label' => 'Inventory', 'group' => 'Stock', 'roles' => $supervisor, 'permission' => 'canManageInventory'],
+            ['href' => '/suppliers', 'label' => 'Suppliers', 'group' => 'Stock', 'roles' => $supervisor, 'permission' => 'canManageSuppliers'],
+            ['href' => '/financials/ledger', 'label' => 'Financials', 'group' => 'Money', 'roles' => $manager, 'permission' => 'canManageFinancials'],
+            ['href' => '/expenses', 'label' => 'Expenses', 'group' => 'Money', 'roles' => $manager, 'permission' => 'canManageFinancials'],
+            ['href' => '/analytics', 'label' => 'Analytics', 'group' => 'Money', 'roles' => $supervisor, 'permission' => 'canViewAnalytics'],
+            ['href' => '/financials/tax-filings', 'label' => 'Tax Filings', 'group' => 'Money', 'roles' => ['ADMIN'], 'permission' => 'canManageFinancials'],
+            ['href' => '/staff', 'label' => 'Staff', 'group' => 'Team', 'roles' => $supervisor, 'permission' => 'canManageStaff'],
+            ['href' => '/payroll', 'label' => 'Payroll', 'group' => 'Team', 'roles' => $supervisor, 'permission' => 'canManagePayroll'],
+            ['href' => '/roles', 'label' => 'Roles', 'group' => 'Team', 'roles' => $manager, 'permission' => 'canManageRoles'],
+            ['href' => '/branches', 'label' => 'Branches', 'group' => 'Team', 'roles' => $manager, 'permission' => 'canManageBranches'],
+            ['href' => '/settings', 'label' => 'Settings', 'group' => 'Account', 'roles' => $manager, 'permission' => 'canManageSettings'],
+            ['href' => '/billing', 'label' => 'Billing', 'group' => 'Account', 'roles' => $all, 'permission' => null],
+            ['href' => '/notifications', 'label' => 'Notifications', 'group' => 'Account', 'roles' => $all, 'permission' => null],
+            ['href' => '/support', 'label' => 'Support', 'group' => 'Account', 'roles' => $all, 'permission' => null],
+            ['href' => '/profile', 'label' => 'Profile', 'group' => 'Account', 'roles' => $all, 'permission' => null],
+            ['href' => '/activity-logs', 'label' => 'Activity Logs', 'group' => 'Account', 'roles' => $supervisor, 'permission' => null],
+            ['href' => '/audit-logs', 'label' => 'Audit Logs', 'group' => 'Account', 'roles' => $manager, 'permission' => null],
         ];
     }
 
@@ -161,23 +165,23 @@ class Nav
     {
         return [
             ['/admin', 'Overview'],
-            ['/admin/tenants', 'Tenants'],
-            ['/admin/registrations', 'Registrations'],
-            ['/admin/subscriptions', 'Subscriptions'],
-            ['/admin/billing', 'Billing'],
-            ['/admin/revenue', 'Revenue'],
-            ['/admin/analytics', 'Analytics'],
-            ['/admin/tax-filings', 'Tax Filings'],
-            ['/admin/users', 'Users'],
-            ['/admin/customers', 'Customers'],
-            ['/admin/catalogue', 'Catalogue'],
-            ['/admin/audit-logs', 'Audit Logs'],
-            ['/admin/activity-logs', 'Activity Logs'],
-            ['/admin/webhooks', 'Webhooks'],
-            ['/admin/support', 'Support'],
-            ['/admin/check-ins', 'Check-ins'],
-            ['/admin/settings', 'Settings'],
-            ['/profile', 'Profile'],
+            ['/admin/tenants', 'Tenants', 'Businesses'],
+            ['/admin/registrations', 'Registrations', 'Businesses'],
+            ['/admin/subscriptions', 'Subscriptions', 'Businesses'],
+            ['/admin/support', 'Support', 'Businesses'],
+            ['/admin/billing', 'Billing', 'Money'],
+            ['/admin/revenue', 'Revenue', 'Money'],
+            ['/admin/analytics', 'Analytics', 'Money'],
+            ['/admin/tax-filings', 'Tax Filings', 'Money'],
+            ['/admin/users', 'Users', 'People'],
+            ['/admin/customers', 'Customers', 'People'],
+            ['/admin/check-ins', 'Check-ins', 'People'],
+            ['/admin/catalogue', 'Catalogue', 'System'],
+            ['/admin/settings', 'Settings', 'System'],
+            ['/admin/webhooks', 'Webhooks', 'System'],
+            ['/admin/activity-logs', 'Activity Logs', 'System'],
+            ['/admin/audit-logs', 'Audit Logs', 'System'],
+            ['/profile', 'Profile', 'System'],
         ];
     }
 }

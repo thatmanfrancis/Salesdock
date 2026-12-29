@@ -22,24 +22,43 @@
     <label class="backdrop" for="nav-open"></label>
     <aside>
         <div class="brand">
-            <a href="{{ url('/dashboard') }}"><img src="{{ asset('salesdock-logo.png') }}" alt="SalesDock"></a>
+            <a href="{{ url('/dashboard') }}"><img src="{{ asset('salesdock-logo.svg') }}" alt="SalesDock"></a>
             <label class="collapse" title="Collapse">
                 <input id="nav-collapse" type="checkbox">
                 ‹
             </label>
         </div>
         <nav>
-            @foreach ($nav ?? [] as $item)
-                @php
+            @php
+                $isActive = function (array $item): bool {
                     $path = ltrim($item['path'], '/');
-                    $active = $item['path'] === '/admin' || $item['path'] === '/dashboard'
+
+                    return in_array($item['path'], ['/admin', '/dashboard'], true)
                         ? request()->is($path)
                         : request()->is($path) || request()->is($path.'/*');
-                @endphp
-                <a href="{{ !empty($paywallLocked) ? route('billing') : $item['href'] }}" @class(['active' => $active && empty($paywallLocked)])>
-                    @include('partials.icon', ['name' => $item['icon']])
-                    <span>{{ $item['label'] }}</span>
-                </a>
+                };
+                $navGroups = collect($nav ?? [])->groupBy(fn ($item) => $item['group'] ?? '');
+                $startOpen = $navGroups->keys()->filter()->take(2)->all();
+            @endphp
+            @foreach ($navGroups as $group => $items)
+                @if ($group === '')
+                    @each('partials.nav-link', $items->map(fn ($item) => $item + ['active' => $isActive($item)]), 'item')
+                @else
+                    @php
+                        $current = empty($paywallLocked) && $items->contains($isActive);
+                        $open = $current || in_array($group, $startOpen, true);
+                        $groupId = 'nav-'.str($group)->slug();
+                    @endphp
+                    <div @class(['nav-group', 'open' => $open]) data-nav-group="{{ $group }}" @if ($current) data-current @endif>
+                        <button type="button" class="nav-heading" aria-expanded="{{ $open ? 'true' : 'false' }}" aria-controls="{{ $groupId }}">
+                            {{ $group }}
+                            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                        </button>
+                        <div class="nav-links" id="{{ $groupId }}">
+                            @each('partials.nav-link', $items->map(fn ($item) => $item + ['active' => $isActive($item)]), 'item')
+                        </div>
+                    </div>
+                @endif
             @endforeach
         </nav>
     </aside>
@@ -128,6 +147,25 @@
         const nav = document.querySelector('.app > aside nav');
         const workspace = document.querySelector('.workspace');
         if (nav) {
+            const groupsKey = 'salesdock-nav-groups:' + @json(auth()->id());
+            let savedGroups = {};
+            try { savedGroups = JSON.parse(localStorage.getItem(groupsKey)) || {}; } catch (e) {}
+            nav.querySelectorAll('[data-nav-group]').forEach((group) => {
+                const heading = group.querySelector('.nav-heading');
+                const name = group.dataset.navGroup;
+                const setOpen = (open) => {
+                    group.classList.toggle('open', open);
+                    heading.setAttribute('aria-expanded', String(open));
+                };
+                // The group holding the current page stays open whatever was saved.
+                if (name in savedGroups && !('current' in group.dataset)) setOpen(savedGroups[name]);
+                heading.addEventListener('click', () => {
+                    if ('current' in group.dataset) return;
+                    savedGroups[name] = !group.classList.contains('open');
+                    setOpen(savedGroups[name]);
+                    try { localStorage.setItem(groupsKey, JSON.stringify(savedGroups)); } catch (e) {}
+                });
+            });
             nav.scrollTop = Number(sessionStorage.getItem('salesdock-nav-scroll') || 0);
             nav.addEventListener('scroll', () => sessionStorage.setItem('salesdock-nav-scroll', String(nav.scrollTop)), { passive: true });
         }

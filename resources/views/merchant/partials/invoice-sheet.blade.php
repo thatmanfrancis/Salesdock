@@ -74,7 +74,7 @@
 @endonce
 
 <article class="inv-sheet" aria-label="Invoice {{ $invoice->invoiceNumber }}">
-    <div class="inv-watermark" aria-hidden="true"><img src="{{ asset('salesdock-logo.png') }}" alt=""></div>
+    <div class="inv-watermark" aria-hidden="true"><img src="{{ asset('salesdock-logo.svg') }}" alt=""></div>
 
     <header class="inv-head">
         <div class="inv-brand">
