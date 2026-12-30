@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\Branch;
+use App\Models\BranchStock;
 use App\Models\Notification;
 use App\Models\Product;
 use App\Models\PurchaseOrder;
@@ -10,8 +12,10 @@ use App\Models\Subscription;
 use App\Models\Supplier;
 use App\Models\Tenant;
 use App\Support\AuthMail;
+use App\Support\BranchAccess;
 use App\Support\PhoneNumber;
 use App\Support\PlanFeatures;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -64,15 +68,42 @@ class RestockWatcher
             return;
         }
 
+        if (! BranchAccess::multi($product->tenantId)) {
+            $this->evaluateLevel($product, null, $product->restockDraftedAt !== null,
+                fn ($at) => $product->forceFill(['restockDraftedAt' => $at])->saveQuietly());
+
+            return;
+        }
+
+        // With several branches, each one is watched on its own, so a full store cannot hide an empty one.
+        $quantities = app(BranchInventory::class)->quantities($product);
+        foreach (BranchAccess::all($product->tenantId)->where('isActive', true) as $branch) {
+            if (! array_key_exists($branch->id, $quantities)) {
+                continue;
+            }
+            $row = BranchStock::query()->firstOrCreate(['branchId' => $branch->id, 'productId' => $product->id],
+                ['tenantId' => $product->tenantId, 'quantity' => $quantities[$branch->id]]);
+            $here = (clone $product)->forceFill(['currentStock' => $quantities[$branch->id]]);
+            $this->evaluateLevel($here, $branch, $row->restockDraftedAt !== null,
+                fn ($at) => $row->forceFill(['restockDraftedAt' => $at])->saveQuietly());
+        }
+    }
+
+    /**
+     * @param  Product  $product  Carries the count being judged: the shop's total, or one branch's. Never saved here.
+     * @param  callable(?Carbon): mixed  $mark  Remembers that this shortage already has a draft.
+     */
+    private function evaluateLevel(Product $product, ?Branch $branch, bool $drafted, callable $mark): void
+    {
         $low = $product->isActive && (int) $product->currentStock <= (int) $product->minThreshold;
         if (! $low) {
-            if ($product->restockDraftedAt) {
-                $product->forceFill(['restockDraftedAt' => null])->saveQuietly();
+            if ($drafted) {
+                $mark(null);
             }
 
             return;
         }
-        if ($product->restockDraftedAt || ! $product->supplierId) {
+        if ($drafted || ! $product->supplierId) {
             return;
         }
 
@@ -95,6 +126,7 @@ class RestockWatcher
             ->where('supplierId', $supplier->id)
             ->where('status', 'DRAFT')
             ->where('isAutomatic', true)
+            ->when($branch, fn ($query) => $query->where('branchId', $branch->id))
             ->latest('createdAt')
             ->first();
         $isNew = ! $order;
@@ -104,6 +136,7 @@ class RestockWatcher
             $order = PurchaseOrder::query()->create([
                 'tenantId' => $tenant->id,
                 'supplierId' => $supplier->id,
+                'branchId' => $branch?->id,
                 'status' => 'DRAFT',
                 'urgency' => $urgency,
                 'totalCost' => 0,
@@ -135,16 +168,18 @@ class RestockWatcher
             'urgency' => $this->higherUrgency((string) $order->urgency, $urgency),
         ])->save();
 
-        $product->forceFill(['restockDraftedAt' => now()])->saveQuietly();
+        $mark(now());
 
         $ref = strtoupper(substr($order->id, -8));
-        $stockText = (int) $product->currentStock <= 0 ? 'is out of stock' : 'is down to '.(int) $product->currentStock;
+        $stockText = ((int) $product->currentStock <= 0 ? 'is out of stock' : 'is down to '.(int) $product->currentStock)
+            .($branch ? ' at '.$branch->name : '');
         Notification::query()->create([
             'tenantId' => $tenant->id,
             'type' => (int) $product->currentStock <= 0 ? 'OUT_OF_STOCK' : 'LOW_STOCK',
             'title' => 'Restock draft for '.$supplier->name,
             'message' => $product->name.' '.$stockText.'. Review PO #'.$ref.' and send it to '.$supplier->name.'.',
             'entityId' => $order->id,
+            'branchId' => $branch?->id,
             'createdAt' => now(),
         ]);
 

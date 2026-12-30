@@ -29,11 +29,14 @@ use App\Models\Transaction;
 use App\Models\User;
 use App\Models\VatSettings;
 use App\Services\BranchInventory;
+use App\Services\BranchOverview;
 use App\Services\OnlineReservations;
 use App\Services\PosPayments;
+use App\Services\PromotionPricing;
 use App\Services\SaleRecorder;
 use App\Services\SupplierMessenger;
 use App\Support\Approval;
+use App\Support\BranchAccess;
 use App\Support\Permissions;
 use App\Support\ProductCsv;
 use Illuminate\Filesystem\FilesystemAdapter;
@@ -60,6 +63,7 @@ class DeskController extends MerchantController
         $owner = $user->role?->name === 'Owner' || $user->isSuperAdmin;
         $can = fn (string $key): bool => $owner || ! empty($permissions[$key]);
         $storewide = $role !== 'CASHIER';
+        $branchId = $this->branchId();
         [$start, $end, $period, $periodLabel] = $this->salesWindow($request);
         $sales = $this->orderQuery()->where('status', 'COMPLETED')->whereBetween('createdAt', [$start, $end])->get();
 
@@ -72,13 +76,13 @@ class DeskController extends MerchantController
         }
         if ($storewide && ($can('canManageProducts') || $can('canManageInventory'))) {
             $stats[] = ['label' => 'Products', 'value' => $this->short(Product::query()->where('tenantId', $tenantId)->count())];
-            $stats[] = ['label' => 'Low stock', 'value' => $this->short(Product::query()->where('tenantId', $tenantId)->whereColumn('currentStock', '<=', 'minThreshold')->count())];
+            $stats[] = ['label' => 'Low stock', 'value' => $this->short($this->branchStock()->low(Product::query()->where('tenantId', $tenantId), $tenantId, $branchId)->count())];
         }
         if ($storewide && $can('canProcessRefunds')) {
-            $stats[] = ['label' => 'Open refunds', 'value' => $this->short(Refund::query()->where('tenantId', $tenantId)->where('status', 'PENDING')->count())];
+            $stats[] = ['label' => 'Open refunds', 'value' => $this->short($this->refundQuery()->where('status', 'PENDING')->count())];
         }
         if ($storewide && $can('canManageStaff')) {
-            $stats[] = ['label' => 'Active staff', 'value' => $this->short(User::query()->where('tenantId', $tenantId)->where('isActive', true)->count())];
+            $stats[] = ['label' => 'Active staff', 'value' => $this->short(BranchAccess::staff(User::query()->where('tenantId', $tenantId), $tenantId, $branchId)->where('isActive', true)->count())];
         }
 
         $chart = $this->hourChart($sales);
@@ -107,6 +111,7 @@ class DeskController extends MerchantController
             'ordersLink' => $can('canManageOrders'),
             'top' => $top,
             'pos' => $can('canUsePOS') && ! $owner,
+            'branchCards' => $owner && ! $branchId && BranchAccess::multi($tenantId) ? app(BranchOverview::class)->today($tenantId) : [],
             'period' => $period,
             'periodLabel' => $periodLabel,
             'from' => $start->toDateString(),
@@ -114,20 +119,28 @@ class DeskController extends MerchantController
         ]);
     }
 
-    public function pos(BranchInventory $stock)
+    public function pos(BranchInventory $stock, PromotionPricing $promotions)
     {
         $tenantId = $this->tenantId();
 
-        $holds = Hold::query()->where('tenantId', $tenantId)->where('status', 'ACTIVE')->when($this->cashierOnly(), fn ($query) => $query->where('cashierId', $this->user()->id))->latest()->limit(12)->get();
+        $branchId = BranchAccess::register($this->user());
+        if (! $branchId && BranchAccess::multi($tenantId)) {
+            return view('merchant.pos-branch', ['branches' => BranchAccess::all($tenantId)->whereIn('id', BranchAccess::selling($tenantId))]);
+        }
+        if ($closed = $this->closedBranch($branchId)) {
+            return view('merchant.pos-branch', ['branches' => collect(), 'closed' => $closed]);
+        }
+
+        $holds = $this->holdQuery()->where('status', 'ACTIVE')->when($this->cashierOnly(), fn ($query) => $query->where('cashierId', $this->user()->id))->latest()->limit(12)->get();
         $items = OrderItem::query()->whereIn('orderId', $holds->pluck('orderId'))->get()->groupBy('orderId');
         $vat = VatSettings::query()->where('tenantId', $tenantId)->first();
         $products = Product::query()->where('tenantId', $tenantId)->where('isActive', true)->orderBy('name')->get();
-        $branchId = $stock->resolveBranch($tenantId, $this->user()->branchId);
 
         return view('merchant.pos', [
             'awaitingPayments' => $this->awaitingPosPayments(),
             'checkoutPolicy' => Tenant::query()->findOrFail($tenantId),
             'products' => $products,
+            'prices' => $promotions->prices($tenantId, $products),
             'branchStock' => $branchId ? $stock->availableQuantitiesAt($tenantId, $branchId, $products->pluck('id')->all()) : null,
             'holds' => $holds->map(fn ($hold) => [
                 'id' => $hold->id,
@@ -144,19 +157,19 @@ class DeskController extends MerchantController
         ]);
     }
 
-    public function posStock(BranchInventory $stock): JsonResponse
+    public function posStock(BranchInventory $stock, PromotionPricing $promotions): JsonResponse
     {
         $tenantId = $this->tenantId();
-        $branchId = $stock->resolveBranch($tenantId, $this->user()->branchId);
-        $products = Product::query()->where('tenantId', $tenantId)->where('isActive', true)->get(['id', 'currentStock', 'reservedQty']);
+        $branchId = BranchAccess::register($this->user());
+        $products = Product::query()->where('tenantId', $tenantId)->where('isActive', true)->get(['id', 'price', 'currentStock', 'reservedQty']);
         $quantities = $branchId ? $stock->availableQuantitiesAt($tenantId, $branchId, $products->pluck('id')->all()) : [];
 
-        return response()->json(['awaitingPayments' => $this->awaitingPosPayments(), 'paymentMethods' => Tenant::query()->findOrFail($tenantId)->enabledPosPaymentMethods(), 'stock' => $products->mapWithKeys(fn (Product $product): array => [
+        return response()->json(['prices' => (object) $promotions->prices($tenantId, $products), 'awaitingPayments' => $this->awaitingPosPayments(), 'paymentMethods' => Tenant::query()->findOrFail($tenantId)->enabledPosPaymentMethods(), 'stock' => $products->mapWithKeys(fn (Product $product): array => [
             $product->id => max(0, min($product->currentStock - $product->reservedQty, $quantities[$product->id] ?? $product->currentStock)),
         ])])->header('Cache-Control', 'no-store');
     }
 
-    public function sell(Request $request, SaleRecorder $sales, BranchInventory $stock, PosPayments $payments)
+    public function sell(Request $request, SaleRecorder $sales, PosPayments $payments)
     {
         $data = $request->validate([
             'qty' => ['required', 'array'],
@@ -167,12 +180,23 @@ class DeskController extends MerchantController
             'customerName' => ['nullable', 'string', 'max:255'],
             'customerPhone' => ['nullable', 'string', 'max:50'],
             'hold_label' => ['nullable', 'string', 'max:120'],
+            'shown' => ['nullable', 'array'],
+            'shown.*' => ['nullable', 'numeric', 'min:0'],
+            'soldOfflineAt' => ['nullable', 'date'],
         ]);
 
         $account = $this->user()->loadMissing('role');
         $permissions = Permissions::normalize($account->role?->permissions ?? []);
         if (($data['discount'] ?? 0) > 0 && empty($permissions['canApplyDiscounts']) && $account->role?->name !== 'Owner') {
             return back()->withErrors(['discount' => 'You cannot apply discounts.']);
+        }
+
+        $branchId = BranchAccess::stampedBranch($request, $account) ?? BranchAccess::register($account);
+        if (! $branchId && BranchAccess::multi($this->tenantId())) {
+            throw ValidationException::withMessages(['cart' => 'Choose the branch you are selling from first.']);
+        }
+        if ($closed = $this->closedBranch($branchId)) {
+            throw ValidationException::withMessages(['cart' => $closed]);
         }
 
         $lines = [];
@@ -183,11 +207,18 @@ class DeskController extends MerchantController
         }
 
         $hold = $request->filled('hold_label');
+        $soldOfflineAt = null;
+        if (! $hold) {
+            $lines = array_map(fn (array $line): array => $line + ['shownPrice' => $data['shown'][$line['productId']] ?? null], $lines);
+            if (! empty($data['soldOfflineAt'])) {
+                $soldOfflineAt = Carbon::parse($data['soldOfflineAt'])->utc()->min(now())->max(now()->subDays(PromotionPricing::OFFLINE_DAYS));
+            }
+        }
         if (! $hold && Tenant::query()->whereKey($this->tenantId())->value('requireVerifiedPayments')) {
             $payments->assertReady($this->tenantId());
         }
         $order = $sales->sell($this->tenantId(), $lines, [
-            'branchId' => $stock->resolveBranch($this->tenantId(), $this->user()->branchId),
+            'branchId' => $branchId,
             'cashierId' => $this->user()->id,
             'channel' => 'POS',
             'method' => $data['method'],
@@ -196,6 +227,7 @@ class DeskController extends MerchantController
             'customerName' => $data['customerName'] ?? null,
             'customerPhone' => $data['customerPhone'] ?? null,
             'complete' => ! $hold,
+            'soldOfflineAt' => $soldOfflineAt,
             'notes' => $request->input('hold_label'),
             'resumeHoldId' => $this->resumeHoldId($request),
         ]);
@@ -276,7 +308,7 @@ class DeskController extends MerchantController
 
     public function voidRegister(Request $request, SaleRecorder $sales)
     {
-        $holds = Hold::query()->where('tenantId', $this->tenantId())->where('status', 'ACTIVE')->get();
+        $holds = $this->holdQuery()->where('status', 'ACTIVE')->get();
         $actor = $this->user();
         $approver = $actor;
 
@@ -343,8 +375,11 @@ class DeskController extends MerchantController
             ->orderBy('category')
             ->pluck('category');
 
+        $shown = $query->orderBy('name')->forPage($page, $perPage)->get();
+        $branchId = $this->branchId();
+
         return view('merchant.products', [
-            'products' => $query->orderBy('name')->forPage($page, $perPage)->get(),
+            'products' => $shown,
             'q' => $q,
             'category' => $category,
             'categories' => $categories,
@@ -357,7 +392,9 @@ class DeskController extends MerchantController
             'costs' => $this->seesCosts(),
             'suppliers' => Supplier::query()->where('tenantId', $tenantId)->orderBy('name')->pluck('name', 'id'),
             'branches' => $this->branchChoices($tenantId),
-            'panel' => (string) $request->query('panel', ''),
+            'canEdit' => $this->editsCatalogue(),
+            'branchQty' => $branchId ? $this->branchStock()->quantitiesAt($tenantId, $branchId, $shown->pluck('id')->all()) : null,
+            'panel' => $this->editsCatalogue() ? (string) $request->query('panel', '') : '',
             'catalogueCat' => $catalogueCat,
             'catalogueCategories' => $catalogueCategories,
             'catalogue' => $catalogueCat === ''
@@ -374,7 +411,7 @@ class DeskController extends MerchantController
 
     public function suggestSku(Request $request)
     {
-        abort_unless($this->managesProducts(), 403);
+        abort_unless($this->editsCatalogue(), 403);
         $name = mb_substr(trim((string) $request->query('name', '')), 0, 255);
         $except = (string) $request->query('except', '');
 
@@ -385,7 +422,7 @@ class DeskController extends MerchantController
 
     public function storeProduct(Request $request)
     {
-        abort_unless($this->managesProducts(), 403);
+        abort_unless($this->editsCatalogue(), 403);
         $data = $this->validatedProduct($request);
         $data['imageUrl'] = $this->storedImage($request);
         $this->saveNewProduct($data);
@@ -395,7 +432,7 @@ class DeskController extends MerchantController
 
     public function bulkProducts(Request $request)
     {
-        abort_unless($this->managesProducts(), 403);
+        abort_unless($this->editsCatalogue(), 403);
         $rows = $request->validate([
             'rows' => ['required', 'array'],
             'rows.*.name' => ['nullable', 'string', 'max:255'],
@@ -421,7 +458,7 @@ class DeskController extends MerchantController
 
     public function productTemplate()
     {
-        abort_unless($this->managesProducts(), 403);
+        abort_unless($this->editsCatalogue(), 403);
         $columns = ['name', 'sku', 'barcode', 'category', 'price'];
         $sample = ['Indomie Chicken', 'INDOMIE', '1234567890123', 'Food', '250'];
         if ($this->seesCosts()) {
@@ -447,7 +484,7 @@ class DeskController extends MerchantController
 
     public function importProducts(Request $request)
     {
-        abort_unless($this->managesProducts(), 403);
+        abort_unless($this->editsCatalogue(), 403);
         $file = $request->validate([
             'file' => ['required', 'file', 'extensions:csv', 'max:2048'],
         ])['file'];
@@ -474,7 +511,7 @@ class DeskController extends MerchantController
 
     public function importCatalogue(Request $request)
     {
-        abort_unless($this->managesProducts(), 403);
+        abort_unless($this->editsCatalogue(), 403);
         $data = $request->validate([
             'catalogueId' => ['required', 'string'],
             'price' => ['required', 'numeric', 'min:0.01'],
@@ -501,7 +538,7 @@ class DeskController extends MerchantController
 
     public function starterCatalogue(Request $request)
     {
-        abort_unless($this->managesProducts(), 403);
+        abort_unless($this->editsCatalogue(), 403);
 
         [$used, $limit] = $this->productAllowance();
         $remaining = max(0, $limit - $used);
@@ -568,7 +605,7 @@ class DeskController extends MerchantController
 
     public function importStarter(Request $request)
     {
-        abort_unless($this->managesProducts(), 403);
+        abort_unless($this->editsCatalogue(), 403);
 
         if (is_array($request->input('items'))) {
             $request->merge(['items' => array_filter(
@@ -676,26 +713,29 @@ class DeskController extends MerchantController
     {
         abort_unless($this->managesProducts(), 403);
         abort_unless($product->tenantId === $this->tenantId(), 404);
-        $promoId = $product->activePromoId;
 
         return view('merchant.product', [
             'product' => $product,
-            'tab' => in_array($request->query('tab'), ['info', 'variants', 'stock', 'promo'], true) ? $request->query('tab') : 'info',
+            'tab' => in_array($request->query('tab'), $this->editsCatalogue() ? ['info', 'variants', 'stock', 'promo'] : ['variants', 'stock'], true) ? $request->query('tab') : ($this->editsCatalogue() ? 'info' : 'stock'),
             'costs' => $this->seesCosts(),
             'suppliers' => Supplier::query()->where('tenantId', $product->tenantId)->orderBy('name')->pluck('name', 'id'),
             'variants' => ProductVariant::query()->where('productId', $product->id)->orderBy('name')->get(),
-            'movements' => StockMovement::query()->where('productId', $product->id)->latest('createdAt')->limit(40)->get(),
+            'movements' => StockMovement::query()->where('productId', $product->id)
+                ->when($this->branchId(), fn ($query, $branchId) => $query->where('branchId', $branchId))->latest('createdAt')->limit(40)->get(),
             'branches' => $this->branchChoices($product->tenantId),
+            'canEdit' => $this->editsCatalogue(),
+            'here' => $this->branchId(),
+            'onlyHere' => $this->branchLimited(),
             'branchQty' => $this->branchStock()->quantities($product),
-            'promos' => Promotion::query()->where('tenantId', $product->tenantId)->where('isActive', true)->orderBy('name')->pluck('name', 'id'),
-            'promo' => $promoId ? Promotion::query()->find($promoId) : null,
+            'promos' => Promotion::query()->with('products:id')->where('tenantId', $product->tenantId)->where('isActive', true)->where('endDatetime', '>=', now())->orderBy('name')->get(),
+            'selling' => app(PromotionPricing::class)->price($product),
             'categories' => Product::query()->where('tenantId', $product->tenantId)->where('isActive', true)->distinct()->orderBy('category')->pluck('category'),
         ]);
     }
 
     public function updateProduct(Request $request, Product $product)
     {
-        abort_unless($this->managesProducts(), 403);
+        abort_unless($this->editsCatalogue(), 403);
         abort_unless($product->tenantId === $this->tenantId(), 404);
         $data = $this->validatedProduct($request);
         if (! $this->seesCosts()) {
@@ -720,7 +760,7 @@ class DeskController extends MerchantController
 
     public function deactivateProduct(Request $request, Product $product)
     {
-        abort_unless($this->managesProducts(), 403);
+        abort_unless($this->editsCatalogue(), 403);
         abort_unless($product->tenantId === $this->tenantId(), 404);
         $product->forceFill(['isActive' => false, 'availabilityMode' => 'DISABLED'])->save();
         Approval::log($request, $product->tenantId, $this->user()->id, $this->user()->id, 'PRODUCT_DELETED', [
@@ -770,6 +810,9 @@ class DeskController extends MerchantController
         if (! in_array($data['fromBranchId'], $branchIds, true) || ! in_array($data['toBranchId'], $branchIds, true)) {
             throw ValidationException::withMessages(['toBranchId' => 'Pick branches from this shop.']);
         }
+        if ($this->branchLimited() && $data['fromBranchId'] !== $this->branchId()) {
+            throw ValidationException::withMessages(['fromBranchId' => 'You can only send stock from your own branch.']);
+        }
         DB::transaction(function () use ($product, $data) {
             $locked = Product::query()->whereKey($product->id)->lockForUpdate()->first();
             $this->branchStock()->transfer($locked, $data['fromBranchId'], $data['toBranchId'], (int) $data['quantity'], $data['notes'] ?? null);
@@ -780,24 +823,25 @@ class DeskController extends MerchantController
 
     public function attachProductPromo(Request $request, Product $product)
     {
-        abort_unless($this->managesProducts(), 403);
+        abort_unless($this->editsCatalogue(), 403);
         abort_unless($product->tenantId === $this->tenantId(), 404);
-        $promoId = $request->validate(['activePromoId' => ['nullable', 'string']])['activePromoId'] ?? null;
-        $promoId = $promoId !== '' ? $promoId : null;
-        if ($promoId) {
-            abort_unless(Promotion::query()->where('tenantId', $product->tenantId)->whereKey($promoId)->exists(), 404);
+        $picked = $request->validate(['promotionIds' => ['nullable', 'array'], 'promotionIds.*' => ['string']])['promotionIds'] ?? [];
+        // Only the promotions the page listed change, so ones that are off or ended keep their products.
+        $listed = Promotion::query()->where('tenantId', $product->tenantId)->where('coversAllProducts', false)
+            ->where('isActive', true)->where('endDatetime', '>=', now())->get();
+        abort_if(array_diff($picked, $listed->pluck('id')->all()) !== [], 404);
+        foreach ($listed as $promotion) {
+            in_array($promotion->id, $picked, true)
+                ? $promotion->products()->syncWithoutDetaching([$product->id])
+                : $promotion->products()->detach($product->id);
         }
-        $product->forceFill([
-            'activePromoId' => $promoId,
-            'isDiscounted' => (bool) $promoId,
-        ])->save();
 
-        return back()->with('status', $promoId ? 'Promotion attached.' : 'Promotion removed.');
+        return back()->with('status', 'Promotions updated for '.$product->name.'.');
     }
 
     public function storeVariant(Request $request, Product $product)
     {
-        abort_unless($this->managesProducts(), 403);
+        abort_unless($this->editsCatalogue(), 403);
         abort_unless($product->tenantId === $this->tenantId(), 404);
         $data = $request->validate([
             'name' => ['required', 'string', 'max:255'],
@@ -828,7 +872,7 @@ class DeskController extends MerchantController
         $status = (string) $request->query('status', '');
         $channel = $shop ? (string) $request->query('channel', '') : '';
         $cashier = $shop ? (string) $request->query('cashier', '') : '';
-        $branches = $shop
+        $branches = $shop && ! $this->branchId()
             ? Branch::query()->where('tenantId', $this->tenantId())->orderByDesc('isMain')->orderBy('name')->pluck('name', 'id')
             : collect();
         $branch = (string) $request->query('branch', '');
@@ -841,7 +885,7 @@ class DeskController extends MerchantController
 
         $query = $this->orderQuery();
         if ($branch !== '') {
-            $query->where('branchId', $branch);
+            BranchAccess::orders($query, $this->tenantId(), $branch);
         }
         if ($q !== '') {
             $query->where(function ($inner) use ($q) {
@@ -875,7 +919,7 @@ class DeskController extends MerchantController
         $page = min($pages, max(1, (int) $request->query('page', 1)));
         $orders = $query->latest('createdAt')->forPage($page, $perPage)->get();
         $cashiers = $shop
-            ? User::query()->where('tenantId', $this->tenantId())->orderBy('name')->pluck('name', 'id')
+            ? BranchAccess::staff(User::query()->where('tenantId', $this->tenantId()), $this->tenantId(), $this->branchId())->orderBy('name')->pluck('name', 'id')
             : collect();
 
         return view('merchant.orders', [
@@ -1161,7 +1205,7 @@ class DeskController extends MerchantController
                 ],
             ],
             'columns' => ['When', 'Status', 'Channel', 'Net'],
-            'rows' => Order::query()->where('customerId', $customer->id)->latest()->limit(30)->get()->map(fn ($order) => [
+            'rows' => BranchAccess::orders(Order::query()->where('customerId', $customer->id), $customer->tenantId, $this->branchId())->latest()->limit(30)->get()->map(fn ($order) => [
                 optional($order->createdAt)->format('d M H:i'),
                 e($order->status),
                 e($order->channel),
@@ -1201,7 +1245,7 @@ class DeskController extends MerchantController
         $q = trim((string) $request->query('q', ''));
         $status = (string) $request->query('status', '');
         $perPage = 20;
-        $query = Refund::query()->where('tenantId', $tenantId);
+        $query = $this->refundQuery();
         if (in_array($status, ['PENDING', 'APPROVED', 'REJECTED', 'PROCESSED'], true)) {
             $query->where('status', $status);
         } else {
@@ -1246,6 +1290,7 @@ class DeskController extends MerchantController
             'form' => ['nullable', 'string'],
         ]);
         $order = Order::query()->where('tenantId', $this->tenantId())->findOrFail($data['orderId']);
+        $this->guardOrder($order);
         abort_unless($this->canRequestRefund($order), 403);
         $this->guardRefundAmount($order, (float) $data['amount']);
 
@@ -1304,12 +1349,13 @@ class DeskController extends MerchantController
             });
         }
         $branches = $this->branchStock()->branches($this->tenantId());
-        $branch = (string) $request->query('branch', '');
-        if ($branches->count() < 2 || ! $branches->contains('id', $branch)) {
+        $viewing = $this->branchId();
+        $branch = $viewing ?? (string) $request->query('branch', '');
+        if (! $viewing && ($branches->count() < 2 || ! $branches->contains('id', $branch))) {
             $branch = '';
         }
         [$level, $bindings] = $branch !== ''
-            ? ['coalesce((select bs."quantity" from branch_stocks bs where bs."productId" = products.id and bs."branchId" = ?), 0)', [$branch]]
+            ? $this->branchStock()->levelSql($this->tenantId(), $branch)
             : ['"currentStock"', []];
         if ($stock === 'low') {
             $query->whereRaw($level.' > 0', $bindings)->whereRaw($level.' <= "minThreshold"', $bindings);
@@ -1326,14 +1372,17 @@ class DeskController extends MerchantController
 
         return view('merchant.inventory', [
             'products' => $products,
-            'branches' => $branches->count() > 1 ? $branches : collect(),
+            'branches' => $branches->count() > 1 && ! $viewing ? $branches : collect(),
+            'viewing' => $viewing,
+            'viewingName' => $viewing ? Branch::query()->whereKey($viewing)->value('name') : null,
+            'onlyHere' => $this->branchLimited(),
             'branch' => $branch,
             'branchQty' => $branch !== '' ? $this->branchStock()->quantitiesAt($this->tenantId(), $branch, $products->pluck('id')->all()) : null,
             'q' => $q,
             'stock' => $stock,
             'page' => $page,
             'pages' => $pages,
-            'filtered' => $q !== '' || $stock !== '' || $branch !== '',
+            'filtered' => $q !== '' || $stock !== '' || (! $viewing && $branch !== ''),
             'seesCosts' => $this->seesCosts(),
         ]);
     }
@@ -1426,7 +1475,7 @@ class DeskController extends MerchantController
         $q = trim((string) $request->query('q', ''));
         $status = (string) $request->query('status', '');
         $perPage = 20;
-        $query = PurchaseOrder::query()->where('tenantId', $tenantId);
+        $query = PurchaseOrder::query()->where('tenantId', $tenantId)->when($this->branchId(), fn ($inner, $branchId) => $inner->where('branchId', $branchId));
         if (in_array($status, ['DRAFT', 'SENT', 'RECEIVED', 'CANCELLED'], true)) {
             $query->where('status', $status);
         } else {
@@ -1443,6 +1492,8 @@ class DeskController extends MerchantController
         $names = Supplier::query()->whereIn('id', $orders->pluck('supplierId'))->pluck('name', 'id');
 
         return view('merchant.purchase-orders', [
+            'branchNames' => BranchAccess::multi($tenantId) ? BranchAccess::all($tenantId)->pluck('name', 'id') : collect(),
+            'pickBranch' => $this->branchId() ? [] : $this->branchChoices($tenantId),
             'orders' => $orders,
             'names' => $names,
             'q' => $q,
@@ -1485,7 +1536,8 @@ class DeskController extends MerchantController
         }
 
         $actor = $this->user();
-        $po = DB::transaction(function () use ($data, $tenantId, $supplier, $request, $actor) {
+        $branchId = BranchAccess::multi($tenantId) ? ($this->branchId() ?? $this->pickedBranch($request)) : null;
+        $po = DB::transaction(function () use ($data, $tenantId, $supplier, $request, $actor, $branchId) {
             $lines = collect($data['items'])->map(function ($row) {
                 $qty = (int) $row['quantity'];
                 $cost = round((float) $row['unitCost'], 2);
@@ -1500,6 +1552,7 @@ class DeskController extends MerchantController
             $po = PurchaseOrder::query()->create([
                 'tenantId' => $tenantId,
                 'supplierId' => $supplier->id,
+                'branchId' => $branchId,
                 'urgency' => $data['urgency'],
                 'totalCost' => round($lines->sum('lineTotal'), 2),
                 'notes' => trim((string) ($data['notes'] ?? '')) ?: null,
@@ -1545,8 +1598,9 @@ class DeskController extends MerchantController
             'supplier' => $supplier,
             'canEmail' => SupplierMessenger::channels($supplier) !== [],
             'ref' => strtoupper(substr($purchaseOrder->id, -8)),
-            'branches' => $this->branchChoices($purchaseOrder->tenantId),
-            'defaultBranch' => $this->branchStock()->resolveBranch($purchaseOrder->tenantId, $this->user()->branchId),
+            'branches' => $this->branchLimited() ? [] : $this->branchChoices($purchaseOrder->tenantId),
+            'defaultBranch' => $this->branchStock()->resolveBranch($purchaseOrder->tenantId, $purchaseOrder->branchId ?: $this->user()->branchId),
+            'branchName' => $purchaseOrder->branchId ? Branch::query()->whereKey($purchaseOrder->branchId)->value('name') : null,
         ]);
     }
 
@@ -1764,6 +1818,7 @@ class DeskController extends MerchantController
                 ->where('supplierId', $supplier->id)
                 ->where('status', 'DRAFT')
                 ->where('isAutomatic', true)
+                ->when($this->branchId(), fn ($query, $branchId) => $query->where('branchId', $branchId))
                 ->latest('createdAt')
                 ->first(),
         ]);
@@ -1795,7 +1850,7 @@ class DeskController extends MerchantController
         $q = trim((string) $request->query('q', ''));
         $status = (string) $request->query('status', '');
         $perPage = 20;
-        $query = Promotion::query()->where('tenantId', $tenantId);
+        $query = Promotion::query()->with('products:id,name')->where('tenantId', $tenantId);
         if ($status === 'active') {
             $query->where('isActive', true);
         } elseif ($status === 'inactive') {
@@ -1804,9 +1859,9 @@ class DeskController extends MerchantController
             $status = '';
         }
         if ($q !== '') {
-            $query->where(function ($inner) use ($q, $tenantId) {
+            $query->where(function ($inner) use ($q) {
                 $inner->where('name', 'ilike', '%'.$q.'%')
-                    ->orWhereIn('productId', Product::query()->where('tenantId', $tenantId)->where('name', 'ilike', '%'.$q.'%')->select('id'));
+                    ->orWhereHas('products', fn ($products) => $products->where('name', 'ilike', '%'.$q.'%'));
             });
         }
 
@@ -1814,11 +1869,10 @@ class DeskController extends MerchantController
         $pages = max(1, (int) ceil($total / $perPage));
         $page = min($pages, max(1, (int) $request->query('page', 1)));
         $promotions = $query->latest('createdAt')->forPage($page, $perPage)->get();
-        $names = Product::query()->whereIn('id', $promotions->pluck('productId')->filter())->pluck('name', 'id');
 
         return view('merchant.promotions', [
             'promotions' => $promotions,
-            'names' => $names,
+            'canEdit' => $this->editsPromotions(),
             'catalog' => Product::query()->where('tenantId', $tenantId)->where('isActive', true)->orderBy('name')->get(['id', 'name', 'sku']),
             'q' => $q,
             'status' => $status,
@@ -1830,31 +1884,44 @@ class DeskController extends MerchantController
 
     public function storePromotion(Request $request)
     {
-        abort_unless($this->managesPromotions(), 403);
+        abort_unless($this->editsPromotions(), 403);
         $data = $this->promotionData($request);
-        $open = $data['windowOpen'];
-        unset($data['windowOpen']);
-        $promo = Promotion::query()->create($data + [
-            'tenantId' => $this->tenantId(),
-            'isActive' => $open,
-            'createdBy' => $this->user()->id,
-        ]);
+        $productIds = $data['productIds'];
+        unset($data['productIds']);
+        $promo = DB::transaction(function () use ($data, $productIds): Promotion {
+            $promo = Promotion::query()->create($data + [
+                'tenantId' => $this->tenantId(),
+                'isActive' => true,
+                'createdBy' => $this->user()->id,
+            ]);
+            $promo->products()->sync($productIds);
+
+            return $promo;
+        });
         $actor = $this->user();
         Approval::log($request, $promo->tenantId, $actor->id, $actor->id, 'PROMO_CREATED', [
             'promoId' => $promo->id,
             'name' => $promo->name,
-            'productId' => $promo->productId,
+            'productIds' => $productIds,
         ]);
 
-        return redirect()->route('promotions')->with('status', 'Promotion saved.');
+        return redirect()->route('promotions')->with('status', match ($promo->status()) {
+            'Active' => 'Promotion saved. The new prices are live.',
+            'Scheduled' => 'Promotion saved. It starts on '.$promo->startDatetime->timezone('Africa/Lagos')->format('d M Y').'.',
+            default => 'Promotion saved, but its dates have already passed.',
+        });
     }
 
     public function updatePromotion(Request $request, Promotion $promotion)
     {
         $this->guardPromotion($promotion);
         $data = $this->promotionData($request);
-        unset($data['windowOpen']);
-        $promotion->update($data);
+        $productIds = $data['productIds'];
+        unset($data['productIds']);
+        DB::transaction(function () use ($promotion, $data, $productIds): void {
+            $promotion->update($data);
+            $promotion->products()->sync($productIds);
+        });
 
         return back()->with('status', 'Promotion updated.');
     }
@@ -1865,7 +1932,6 @@ class DeskController extends MerchantController
         $active = ! $promotion->isActive;
         $promotion->forceFill(['isActive' => $active])->save();
         if (! $active) {
-            $this->clearPromotionProducts($promotion);
             $actor = $this->user();
             Approval::log($request, $promotion->tenantId, $actor->id, $actor->id, 'PROMO_EXPIRED', [
                 'promoId' => $promotion->id,
@@ -2041,7 +2107,8 @@ class DeskController extends MerchantController
      */
     private function branchChoices(string $tenantId): array
     {
-        $branches = $this->branchStock()->branches($tenantId);
+        $viewing = $this->branchId();
+        $branches = $this->branchStock()->branches($tenantId)->sortByDesc(fn ($branch): bool => $branch->id === $viewing);
 
         return $branches->count() > 1
             ? $branches->mapWithKeys(fn ($branch) => [$branch->id => $branch->name.($branch->isMain ? ' (main)' : '')])->all()
@@ -2078,13 +2145,16 @@ class DeskController extends MerchantController
     }
 
     /**
-     * The branch picked on bulk/CSV/catalogue/starter imports, or null for the main branch.
+     * The branch picked on the form, else the one being viewed, or null for the main branch. Staff always get their own.
      */
     private function pickedBranch(Request $request): ?string
     {
+        if ($this->branchLimited()) {
+            return $this->branchId();
+        }
         $branchId = (string) $request->input('branchId', '');
 
-        return $branchId !== '' && Branch::query()->where('tenantId', $this->tenantId())->whereKey($branchId)->exists() ? $branchId : null;
+        return $branchId !== '' && Branch::query()->where('tenantId', $this->tenantId())->whereKey($branchId)->exists() ? $branchId : $this->branchId();
     }
 
     private function productAllowance(): array
@@ -2139,6 +2209,12 @@ class DeskController extends MerchantController
         }
 
         return ! empty(Permissions::normalize($user->role?->permissions ?? [])['canManageCustomers']);
+    }
+
+    /** The product list is shared by every branch, so in a shop with several only the owner changes it. */
+    private function editsCatalogue(): bool
+    {
+        return $this->managesProducts() && ! $this->branchLimited();
     }
 
     private function managesProducts(): bool
@@ -2417,12 +2493,41 @@ class DeskController extends MerchantController
 
     private function orderQuery()
     {
-        $query = Order::query()->where('tenantId', $this->tenantId());
+        $query = BranchAccess::orders(Order::query()->where('tenantId', $this->tenantId()), $this->tenantId(), $this->branchId());
         if ($this->cashierOnly()) {
             $query->where('cashierId', $this->user()->id);
         }
 
         return $query;
+    }
+
+    private function refundQuery()
+    {
+        $branchId = $this->branchId();
+
+        return Refund::query()->where('tenantId', $this->tenantId())->when($branchId, fn ($query) => $query->whereIn('orderId',
+            BranchAccess::orders(Order::query()->where('tenantId', $this->tenantId()), $this->tenantId(), $branchId)->select('id')));
+    }
+
+    private function holdQuery()
+    {
+        $branchId = $this->branchId();
+
+        return Hold::query()->where('tenantId', $this->tenantId())->when($branchId, fn ($query) => $query->whereIn('orderId',
+            BranchAccess::orders(Order::query()->where('tenantId', $this->tenantId()), $this->tenantId(), $branchId)->select('id')));
+    }
+
+    /** Why this branch cannot sell, or null when it can. */
+    private function closedBranch(?string $branchId): ?string
+    {
+        if (! $branchId || ! BranchAccess::multi($this->tenantId()) || in_array($branchId, BranchAccess::selling($this->tenantId()), true)) {
+            return null;
+        }
+        $branch = BranchAccess::all($this->tenantId())->firstWhere('id', $branchId);
+
+        return $branch->isActive
+            ? $branch->name.' cannot sell because the plan covers fewer branches. The owner can upgrade, or choose which branches stay open.'
+            : $branch->name.' is closed, so it cannot sell.';
     }
 
     private function resumeHoldId(Request $request): ?string
@@ -2432,7 +2537,7 @@ class DeskController extends MerchantController
             return null;
         }
 
-        $hold = Hold::query()->where('tenantId', $this->tenantId())->whereKey($id)->where('status', 'ACTIVE')->first();
+        $hold = $this->holdQuery()->whereKey($id)->where('status', 'ACTIVE')->first();
         if (! $hold || ($this->cashierOnly() && $hold->cashierId !== $this->user()->id)) {
             return null;
         }
@@ -2443,6 +2548,7 @@ class DeskController extends MerchantController
     private function guardHold(Hold $hold, bool $requireActive = true): void
     {
         abort_unless($hold->tenantId === $this->tenantId() && (! $requireActive || $hold->status === 'ACTIVE'), 404);
+        abort_unless($this->holdQuery()->whereKey($hold->id)->exists(), 404);
         if ($this->cashierOnly()) {
             abort_unless($hold->cashierId === $this->user()->id, 404);
         }
@@ -2451,6 +2557,7 @@ class DeskController extends MerchantController
     private function guardOrder(Order $order): void
     {
         abort_unless($order->tenantId === $this->tenantId(), 404);
+        abort_unless(BranchAccess::seesOrder($this->user(), $order), 404);
         if ($this->cashierOnly()) {
             abort_unless($order->cashierId === $this->user()->id, 404);
         }
@@ -2487,8 +2594,7 @@ class DeskController extends MerchantController
         $taken = $this->refundsTaken($tenantId);
         $options = ['' => 'Choose a sale'];
         $caps = [];
-        $sales = Order::query()
-            ->where('tenantId', $tenantId)
+        $sales = BranchAccess::orders(Order::query()->where('tenantId', $tenantId), $tenantId, $this->branchId())
             ->where('status', 'COMPLETED')
             ->latest('createdAt')
             ->get(['id', 'paymentRef', 'customerName', 'netAmount', 'totalAmount']);
@@ -2547,6 +2653,7 @@ class DeskController extends MerchantController
     {
         abort_unless($this->managesRefunds() && Approval::canAuthorize($this->user()), 403);
         abort_unless($refund->tenantId === $this->tenantId(), 404);
+        $this->guardOrder(Order::query()->findOrFail($refund->orderId));
         $expected = $status === 'PROCESSED' ? 'APPROVED' : 'PENDING';
         if ($refund->status !== $expected) {
             return back()->withErrors(['refund' => 'That refund can no longer be updated.']);
@@ -2601,34 +2708,46 @@ class DeskController extends MerchantController
             'name' => ['required', 'string', 'max:255'],
             'discountType' => ['required', 'in:PERCENTAGE,FIXED'],
             'discountValue' => ['required', 'numeric', 'gt:0'],
-            'productId' => ['nullable', 'string'],
+            'coverage' => ['required', 'in:ALL,PRODUCTS'],
+            'productIds' => ['required_if:coverage,PRODUCTS', 'array'],
+            'productIds.*' => ['string', 'distinct'],
             'startDate' => ['required', 'date_format:Y-m-d'],
             'endDate' => ['required', 'date_format:Y-m-d', 'after_or_equal:startDate'],
             'form' => ['nullable', 'string'],
+        ], [
+            'productIds.required_if' => 'Choose at least one product, or set the promotion to cover every product.',
         ]);
         if ($data['discountType'] === 'PERCENTAGE' && (float) $data['discountValue'] > 100) {
             throw ValidationException::withMessages([
                 'discountValue' => 'A percentage cannot be more than 100.',
             ]);
         }
-        $productId = trim((string) ($data['productId'] ?? '')) ?: null;
-        if ($productId && ! Product::query()->where('tenantId', $this->tenantId())->whereKey($productId)->exists()) {
+        $everything = $data['coverage'] === 'ALL';
+        $productIds = $everything ? [] : array_values($data['productIds']);
+        if (Product::query()->where('tenantId', $this->tenantId())->whereKey($productIds)->count() !== count($productIds)) {
             throw ValidationException::withMessages([
-                'productId' => 'Choose a product from this shop.',
+                'productIds' => 'Choose products from this shop.',
             ]);
         }
-        $start = Carbon::parse($data['startDate'])->startOfDay();
-        $end = Carbon::parse($data['endDate'])->endOfDay();
+        $start = Carbon::parse($data['startDate'], 'Africa/Lagos')->startOfDay()->utc();
+        $end = Carbon::parse($data['endDate'], 'Africa/Lagos')->endOfDay()->utc();
 
         return [
             'name' => $data['name'],
             'discountType' => $data['discountType'],
             'discountValue' => $data['discountValue'],
-            'productId' => $productId,
+            'productId' => null,
+            'coversAllProducts' => $everything,
+            'productIds' => $productIds,
             'startDatetime' => $start,
             'endDatetime' => $end,
-            'windowOpen' => now()->between($start, $end),
         ];
+    }
+
+    /** Prices and promotions are shared by every branch, so in a shop with several only the owner changes them. */
+    private function editsPromotions(): bool
+    {
+        return $this->managesPromotions() && ! $this->branchLimited();
     }
 
     private function managesPromotions(): bool
@@ -2646,7 +2765,7 @@ class DeskController extends MerchantController
 
     private function guardPromotion(Promotion $promotion): void
     {
-        abort_unless($this->managesPromotions(), 403);
+        abort_unless($this->editsPromotions(), 403);
         abort_unless($promotion->tenantId === $this->tenantId(), 404);
     }
 
@@ -2688,12 +2807,13 @@ class DeskController extends MerchantController
     {
         abort_unless($this->managesInventory(), 403);
         abort_unless($purchaseOrder->tenantId === $this->tenantId(), 404);
+        abort_if($this->branchLimited() && $purchaseOrder->branchId !== $this->branchId(), 404);
     }
 
     /** @return array<int, array{reference: string, status: string, amount: string, url: string}> */
     private function awaitingPosPayments(): array
     {
-        $orders = Order::query()->where('tenantId', $this->tenantId())->where('cashierId', $this->user()->id)
+        $orders = BranchAccess::orders(Order::query()->where('tenantId', $this->tenantId()), $this->tenantId(), $this->branchId())->where('cashierId', $this->user()->id)
             ->where('channel', 'POS')->where('paymentVerificationRequired', true)
             ->where('createdAt', '>=', now()->subHours(8))->latest('createdAt')->limit(12)->get();
         $transactions = Transaction::query()->whereIn('orderId', $orders->pluck('id'))->get()->keyBy('orderId');

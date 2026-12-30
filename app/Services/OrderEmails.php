@@ -47,7 +47,7 @@ class OrderEmails
             'paragraphs' => [
                 self::greeting($order).e($store->storeName).' has your payment of <strong>'.e(Naira::format($order->netAmount)).'</strong>.',
                 $order->deliveryMethod === 'FEZ'
-                    ? 'The shop is getting your order ready for Fez Delivery. You can follow it from your order page.'
+                    ? 'The shop is getting your order ready for doorstep delivery. You can follow it from your order page.'
                     : 'You can collect your order from the shop'.($tenant->address ? ' at '.e($tenant->address) : '').'. Show your order number when you get there.',
             ],
             'label' => 'View your order',

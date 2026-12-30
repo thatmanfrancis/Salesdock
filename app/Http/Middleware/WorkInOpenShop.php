@@ -12,7 +12,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 class WorkInOpenShop
 {
-    private const LOOKUPS = ['settings.bank-account.resolve', 'settings.delivery.test'];
+    private const LOOKUPS = ['settings.bank-account.resolve', 'settings.delivery.test', 'branch.view'];
 
     public function handle(Request $request, Closure $next): Response
     {

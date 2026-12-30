@@ -55,7 +55,7 @@ class StoreCart
     }
 
     /**
-     * @return Collection<int, array{product: Product, qty: int, lineTotal: float}>
+     * @return Collection<int, array{product: Product, qty: int, unitPrice: float, regularPrice: float, lineTotal: float}>
      */
     public function lines(string $tenantId): Collection
     {
@@ -65,14 +65,15 @@ class StoreCart
             return collect();
         }
 
-        $products = Product::query()
+        $products = app(BranchInventory::class)->forOnline(Product::query()
             ->where('tenantId', $tenantId)
             ->where('isActive', true)
             ->whereIn('availabilityMode', ['BOTH', 'ONLINE_ONLY'])
             ->whereIn('id', array_keys($cart))
-            ->get()
+            ->get(), $tenantId)
             ->keyBy('id');
 
+        $prices = app(PromotionPricing::class)->prices($tenantId, $products);
         $lines = collect();
 
         foreach ($cart as $productId => $qty) {
@@ -85,7 +86,9 @@ class StoreCart
             $lines->push([
                 'product' => $product,
                 'qty' => $qty,
-                'lineTotal' => (float) $product->price * $qty,
+                'unitPrice' => $prices[$productId]['price'],
+                'regularPrice' => $prices[$productId]['regular'],
+                'lineTotal' => $prices[$productId]['price'] * $qty,
             ]);
         }
 

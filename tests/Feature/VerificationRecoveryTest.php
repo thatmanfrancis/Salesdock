@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\PasswordResetToken;
+use App\Models\PlatformSetting;
 use App\Models\TenantRegistration;
 use App\Models\User;
 use App\Services\TenantProvisioner;
@@ -17,32 +18,25 @@ class VerificationRecoveryTest extends TestCase
 {
     public function test_meta_sends_operational_templates_with_nigerian_phone_numbers(): void
     {
-        config([
-            'services.meta_whatsapp.enabled' => true,
-            'services.meta_whatsapp.api_version' => 'v27.0',
-            'services.meta_whatsapp.phone_number_id' => '12345',
-            'services.meta_whatsapp.access_token' => 'test-token',
-            'services.meta_whatsapp.restock_template' => 'salesdock_restock',
-            'services.meta_whatsapp.purchase_order_template' => 'salesdock_purchase_order',
-        ]);
+        PlatformSetting::writeMetaWhatsApp(['enabled' => true, 'phone_number_id' => '12345', 'access_token' => 'test-token',
+            'restock_template' => 'salesdock_restock', 'purchase_order_template' => 'salesdock_purchase_order']);
         Http::preventStrayRequests();
         Http::fake(['https://graph.facebook.com/v27.0/12345/messages' => Http::response(['messages' => [['id' => 'wamid.test']]])]);
 
         $whatsapp = app(ZohoWhatsApp::class);
-        $this->assertTrue($whatsapp->sendRestockAlert('08030000000', ['shop' => 'My Shop', 'stock' => '0']));
+        $this->assertTrue($whatsapp->sendRestockAlert('08030000000', ['order_ref' => 'PO1', 'shop' => 'My Shop', 'stock' => '0', 'status' => 'is out of stock']));
         $this->assertTrue($whatsapp->sendPurchaseOrder('08030000000', ['shop' => 'My Shop']));
         Http::assertSent(fn (ClientRequest $request): bool => $request->hasHeader('Authorization', 'Bearer test-token')
             && $request['to'] === '2348030000000'
             && $request['template']['name'] === 'salesdock_restock'
-            && $request['template']['components'][0]['parameters'][1]['text'] === '0');
+            && array_column($request['template']['components'][0]['parameters'], 'text') === ['My Shop', '—', '0', '—', 'PO1', '—']);
         Http::assertSent(fn (ClientRequest $request): bool => $request['template']['name'] === 'salesdock_purchase_order');
         Http::assertSentCount(2);
     }
 
     public function test_new_signup_only_sends_an_email_code_and_signs_in_after_confirmation(): void
     {
-        config(['services.zeptomail.key' => 'fake-mail-key', 'services.zeptomail.from' => 'support@example.test',
-            'services.meta_whatsapp.enabled' => true]);
+        config(['services.zeptomail.key' => 'fake-mail-key', 'services.zeptomail.from' => 'support@example.test']);
         Http::preventStrayRequests();
         Http::fake(['https://api.zeptomail.com/v1.1/email' => Http::response(['message' => 'Accepted'])]);
 

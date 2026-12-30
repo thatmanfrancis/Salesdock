@@ -40,7 +40,7 @@ return Application::configure(basePath: dirname(__DIR__))
         });
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        $exceptions->dontFlash(['fezUserId', 'fezPassword', 'fezSecretKey', 'cardNumber', 'expiry', 'cvv', 'pin', 'otp', 'flutterwave_secret_key', 'flutterwave_secret_hash', 'flutterwave_encryption_key', 'paystack_secret_key']);
+        $exceptions->dontFlash(['fezUserId', 'fezPassword', 'fezSecretKey', 'cardNumber', 'expiry', 'cvv', 'pin', 'otp', 'flutterwave_secret_key', 'flutterwave_secret_hash', 'flutterwave_encryption_key', 'paystack_secret_key', 'meta_access_token', 'cpaas_api_key']);
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
         );

@@ -40,6 +40,7 @@ class Order extends Model
             'cancelledAt' => 'datetime',
             'cancelRequested' => 'boolean',
             'paymentVerificationRequired' => 'boolean',
+            'whatsAppUpdates' => 'boolean',
             'returnedAt' => 'datetime',
             'createdAt' => 'datetime',
             'updatedAt' => 'datetime',

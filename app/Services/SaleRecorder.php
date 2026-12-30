@@ -27,7 +27,7 @@ class SaleRecorder
 {
     public const POS_RESERVATION_MINUTES = 15;
 
-    public function __construct(private BranchInventory $stock) {}
+    public function __construct(private BranchInventory $stock, private PromotionPricing $promotions) {}
 
     public function sell(string $tenantId, array $lines, array $meta): Order
     {
@@ -78,6 +78,9 @@ class SaleRecorder
             $tax = 0;
             $cogs = 0;
             $prepared = [];
+            $running = $this->promotions->running($tenantId);
+            $soldOffline = $meta['soldOfflineAt'] ?? null;
+            $shownOffline = $soldOffline ? $this->promotions->shownOffline($tenantId, $soldOffline) : [];
 
             foreach ($lines as $line) {
                 /** @var Product $product */
@@ -100,7 +103,14 @@ class SaleRecorder
                     $product->forceFill(['reservedQty' => (int) $product->reservedQty + $qty])->save();
                 }
 
-                $unit = (float) ($line['unitPrice'] ?? $product->price);
+                $shown = isset($line['shownPrice']) ? (float) $line['shownPrice'] : null;
+                $selling = $soldOffline
+                    ? $this->promotions->paidOffline($product, $shown, $shownOffline, $running)
+                    : $this->promotions->best($product, $running);
+                if (! $soldOffline && $shown !== null && abs($shown - $selling['price']) > 0.009) {
+                    throw ValidationException::withMessages(['cart' => "The price of {$product->name} has just changed to ₦".number_format($selling['price'], 2).'. Check the new total with the customer, then complete the sale again.']);
+                }
+                $unit = $selling['price'];
                 $lineGross = $unit * $qty;
                 $rate = (float) ($product->vatRateOverride ?? $rateDefault) / 100;
                 if ($inclusive) {
@@ -114,7 +124,7 @@ class SaleRecorder
                 $gross += $lineGross;
                 $tax += $vatAmount;
                 $cogs += (float) $product->costPrice * $qty;
-                $prepared[] = compact('product', 'qty', 'unit', 'lineGross', 'vatAmount', 'rate');
+                $prepared[] = compact('product', 'qty', 'unit', 'lineGross', 'vatAmount', 'rate', 'selling');
             }
 
             if ($prepared === []) {
@@ -152,6 +162,7 @@ class SaleRecorder
                 'notes' => $meta['notes'] ?? null,
                 'paymentVerificationRequired' => $verificationRequired,
                 'checkoutRequestId' => $meta['checkoutRequestId'] ?? null,
+                ...(empty($meta['whatsAppUpdates']) ? [] : ['whatsAppUpdates' => true]),
             ]);
 
             foreach ($prepared as $row) {
@@ -160,10 +171,11 @@ class SaleRecorder
                     'productId' => $row['product']->id,
                     'quantity' => $row['qty'],
                     'unitPrice' => $row['unit'],
-                    'originalPrice' => $row['product']->price,
-                    'discountAmount' => 0,
+                    'originalPrice' => $row['selling']['regular'],
+                    'discountAmount' => round(($row['selling']['regular'] - $row['unit']) * $row['qty'], 2),
                     'lineTotal' => $row['lineGross'],
-                    'isPriceOverridden' => abs($row['unit'] - (float) $row['product']->price) > 0.009,
+                    'isPriceOverridden' => false,
+                    'overrideReason' => $row['selling']['promotion'],
                     'createdAt' => now(),
                 ]);
 
@@ -348,7 +360,7 @@ class SaleRecorder
                 $account = $delivery?->deliveryAccountId
                     ? DeliveryAccount::query()->whereKey($delivery->deliveryAccountId)->first()
                     : null;
-                if ($delivery && $account?->enabled && $account->autoBook) {
+                if ($delivery?->mayBeBooked() && $account?->enabled && $account->autoBook) {
                     DB::afterCommit(fn () => BookFezDelivery::dispatch($delivery->id));
                 }
             }
@@ -366,6 +378,7 @@ class SaleRecorder
 
             $order->refresh();
             DB::afterCommit(fn () => OrderEmails::paid($order));
+            DB::afterCommit(fn () => OrderWhatsApp::paid($order));
 
             return $order;
         });

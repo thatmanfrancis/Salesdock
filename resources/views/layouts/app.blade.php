@@ -72,6 +72,23 @@
                 <span class="bar">|</span>
                 <span>{{ !empty($openShop) ? 'SalesDock admin' : ($roleName ?? '') }}</span>
             </div>
+            @if (!empty($branchView['choices']))
+                <form class="branch-switch" method="post" action="{{ route('branch.view') }}">
+                    @csrf
+                    <label>
+                        <span>Branch</span>
+                        <select name="branch" aria-label="Branch you are viewing">
+                            <option value="">All branches</option>
+                            @foreach ($branchView['choices'] as $branchKey => $branchLabel)
+                                <option value="{{ $branchKey }}" @selected($branchView['id'] === $branchKey)>{{ $branchLabel }}</option>
+                            @endforeach
+                        </select>
+                    </label>
+                    <noscript><button type="submit">Go</button></noscript>
+                </form>
+            @elseif (!empty($branchView['name']))
+                <span class="branch-here" title="You work in this branch">{{ $branchView['name'] }}</span>
+            @endif
             <div class="actions">
                 @if (!empty($bell))
                     @include('partials.bell')
@@ -97,22 +114,22 @@
         @elseif (!empty($paywallLocked))
             <div class="banner">
                 <span>Your workspace is in preview. Choose a plan to unlock selling, inventory, and staff tools.</span>
-                <a href="{{ route('billing') }}">Choose a plan</a>
+                @if (empty($branchView['limited']))<a href="{{ route('billing') }}">Choose a plan</a>@endif
             </div>
         @elseif (($trialDaysRemaining = ($subscription ?? null)?->trialDaysRemaining()) !== null && ! in_array($role ?? null, ['CLIENT', 'SUPER_ADMIN'], true))
             <div class="banner">
                 <span>Your free trial has <strong>{{ $trialDaysRemaining }} {{ $trialDaysRemaining === 1 ? 'day' : 'days' }} left</strong>. Select a paid plan to keep advanced features.</span>
-                <a href="{{ route('billing') }}">Select a subscription plan</a>
+                @if (empty($branchView['limited']))<a href="{{ route('billing') }}">Select a subscription plan</a>@endif
             </div>
         @elseif (($subscription ?? null) && $subscription->hasEndedFreeTrial() && ! in_array($role ?? null, ['CLIENT', 'SUPER_ADMIN'], true))
             <div class="banner banner-warn">
                 <span>Your free trial has ended. Basic free access is available. Select a paid plan to restore advanced features.</span>
-                <a href="{{ route('billing') }}">Select a subscription plan</a>
+                @if (empty($branchView['limited']))<a href="{{ route('billing') }}">Select a subscription plan</a>@endif
             </div>
         @elseif (($subscription ?? null) && $subscription->usesBasicAccess())
             <div class="banner banner-warn">
                 <span>You are on Basic free access. POS and basic shop tools remain available. Upgrade to unlock paid features.</span>
-                <a href="{{ route('billing') }}">View plans</a>
+                @if (empty($branchView['limited']))<a href="{{ route('billing') }}">View plans</a>@endif
             </div>
         @elseif (($subscription ?? null) && $subscription->status === 'PAST_DUE')
             @php
@@ -128,7 +145,7 @@
                         Renew to keep your paid features. Basic selling tools remain available afterwards.
                     @endif
                 </span>
-                <a href="{{ route('billing') }}">Renew now</a>
+                @if (empty($branchView['limited']))<a href="{{ route('billing') }}">Renew now</a>@endif
             </div>
         @endif
         @if (session('status'))
@@ -151,6 +168,19 @@
             @endif
         </div>
     </div>
+    @if (!empty($branchView))
+        <script>
+            // Every form says which shop and branch its page was opened for, so an old tab cannot save into another one.
+            (function () {
+                const stamp = @json($branchView['stamp']);
+                document.addEventListener('formdata', (event) => {
+                    if (event.target.method === 'post') event.formData.set('workspace', stamp);
+                });
+                window.workspaceStamp = stamp;
+                document.querySelector('.branch-switch select')?.addEventListener('change', (event) => event.target.form.submit());
+            })();
+        </script>
+    @endif
     <script>
         const nav = document.querySelector('.app > aside nav');
         const workspace = document.querySelector('.workspace');

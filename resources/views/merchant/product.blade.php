@@ -8,7 +8,7 @@
             <a class="back" href="{{ route('products') }}">Back</a>
             <strong>{{ $product->name }}</strong>
             <span class="badge {{ $product->isActive ? 'active' : 'cancelled' }}">{{ $product->isActive ? 'Active' : 'Inactive' }}</span>
-            @if ($product->isActive)
+            @if ($product->isActive && $canEdit)
                 <form method="post" action="{{ route('products.deactivate', $product) }}">
                     @csrf
                     <button class="quiet" type="submit">Deactivate</button>
@@ -17,7 +17,7 @@
         </div>
 
         <nav class="tabs">
-            @foreach (['info' => 'Info', 'variants' => 'Variants', 'stock' => 'Stock history', 'promo' => 'Promotion'] as $key => $label)
+            @foreach ($canEdit ? ['info' => 'Info', 'variants' => 'Variants', 'stock' => 'Stock history', 'promo' => 'Promotion'] : ['stock' => 'Stock history', 'variants' => 'Variants'] as $key => $label)
                 <a href="{{ route('products.show', $product) }}?tab={{ $key }}" @class(['on' => $tab === $key])>{{ $label }}</a>
             @endforeach
         </nav>
@@ -61,6 +61,7 @@
                     </tbody>
                 </table>
             </section>
+            @if ($canEdit)
             <section class="card">
                 <p class="kicker">Add variant</p>
                 <form method="post" action="{{ route('products.variants.store', $product) }}">
@@ -78,6 +79,7 @@
                     <button type="submit">Add variant</button>
                 </form>
             </section>
+            @endif
         @endif
 
         @if ($tab === 'stock')
@@ -92,28 +94,34 @@
                             </tr>
                         </thead>
                         <tbody>
-                            @foreach ($branches as $branchId => $branchName)
+                            @foreach ($here ? array_intersect_key($branches, [$here => true]) : $branches as $branchId => $branchName)
                                 @php $level = (int) ($branchQty[$branchId] ?? 0); @endphp
                                 <tr>
                                     <td>{{ $branchName }}</td>
                                     <td class="num stock {{ $level <= 0 ? 'out' : ($level <= (int) $product->minThreshold ? 'low' : 'ok') }}">{{ $level }}</td>
                                 </tr>
                             @endforeach
+                            @unless ($here)
                             <tr class="total">
                                 <td><strong>All branches</strong></td>
                                 <td class="num"><strong>{{ $product->currentStock }}</strong></td>
                             </tr>
+                            @endunless
                         </tbody>
                     </table>
                 </section>
             @endif
             <section class="card">
                 <p class="kicker">Adjust stock</p>
+                @if ($here)
+                <p class="muted">{{ (int) ($branchQty[$here] ?? 0) }} on hand at {{ $branches[$here] ?? 'this branch' }}.</p>
+                @else
                 <p class="muted">{{ $product->currentStock }} on hand{{ $branches !== [] ? ' across all branches' : '' }}. {{ max(0, (int) $product->currentStock - (int) $product->reservedQty) }} free to sell.</p>
+                @endif
                 <form method="post" action="{{ route('products.stock', $product) }}">
                     @csrf
                     <div class="product-fields">
-                        @if ($branches !== [])
+                        @if ($branches !== [] && ! $here)
                             <x-ui.select name="branchId" label="Branch" :value="array_key_first($branches)" :options="$branches" />
                         @endif
                         <x-ui.select name="type" label="Movement" value="ADJUSTMENT_IN" :options="['ADJUSTMENT_IN' => 'Stock in', 'ADJUSTMENT_OUT' => 'Stock out']" />
@@ -125,7 +133,8 @@
             </section>
             @if ($branches !== [])
                 @php
-                    $fromDefault = collect($branches)->keys()->first(fn ($id) => ($branchQty[$id] ?? 0) > 0) ?? array_key_first($branches);
+                    $fromChoices = $onlyHere ? array_intersect_key($branches, [$here => true]) : $branches;
+                    $fromDefault = $here ?? collect($branches)->keys()->first(fn ($id) => ($branchQty[$id] ?? 0) > 0) ?? array_key_first($branches);
                     $toDefault = collect($branches)->keys()->first(fn ($id) => $id !== $fromDefault);
                 @endphp
                 <section class="card">
@@ -133,7 +142,7 @@
                     <form method="post" action="{{ route('products.transfer', $product) }}">
                         @csrf
                         <div class="product-fields">
-                            <x-ui.select name="fromBranchId" label="From" :value="old('fromBranchId', $fromDefault)" :options="$branches" />
+                            <x-ui.select name="fromBranchId" label="From" :value="old('fromBranchId', $fromDefault)" :options="$fromChoices" />
                             <x-ui.select name="toBranchId" label="To" :value="old('toBranchId', $toDefault)" :options="$branches" />
                             <label>Quantity <input type="number" name="quantity" min="1" value="{{ old('quantity') }}" required></label>
                             <label class="wide">Notes <input name="notes" value="{{ old('notes') }}" maxlength="255" placeholder="Optional, e.g. driver or waybill"></label>
@@ -177,13 +186,24 @@
         @if ($tab === 'promo')
             <section class="card">
                 <p class="kicker">Promotion</p>
-                @if ($promo)
-                    <p class="muted">{{ $promo->name }} is attached to this product.</p>
+                @if ($selling['promotion'])
+                    <p class="muted">Selling at ₦{{ number_format($selling['price'], 2) }} instead of ₦{{ number_format($selling['regular'], 2) }} because of {{ $selling['promotion'] }}.</p>
+                @else
+                    <p class="muted">No promotion is changing this product's price right now.</p>
                 @endif
                 <form method="post" action="{{ route('products.promo', $product) }}">
                     @csrf
-                    <x-ui.select name="activePromoId" label="Promotion" :value="$product->activePromoId ?? ''" :options="['' => 'None'] + $promos->all()" />
-                    <button type="submit">Save promotion</button>
+                    @forelse ($promos as $promo)
+                        <label class="check">
+                            <input type="checkbox" name="promotionIds[]" value="{{ $promo->id }}" @checked($promo->covers($product)) @disabled($promo->coversAllProducts)>
+                            {{ $promo->name }}@if ($promo->coversAllProducts) (every product)@elseif ($promo->status() === 'Scheduled') (starts {{ $promo->startDatetime->timezone('Africa/Lagos')->format('d M Y') }})@endif
+                        </label>
+                    @empty
+                        <p class="hint">There are no current promotions. Create one on the Promotions page.</p>
+                    @endforelse
+                    @if ($promos->contains('coversAllProducts', false))
+                        <button type="submit">Save promotions</button>
+                    @endif
                 </form>
             </section>
         @endif

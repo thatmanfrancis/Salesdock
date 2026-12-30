@@ -18,6 +18,7 @@ use App\Http\Controllers\Merchant\DeskController;
 use App\Http\Controllers\Merchant\OfficeController;
 use App\Http\Controllers\Merchant\PosPaymentController;
 use App\Http\Controllers\Merchant\SupportController;
+use App\Http\Controllers\Platform\DeliveryController as AdminDeliveryController;
 use App\Http\Controllers\Platform\OpenShopController;
 use App\Http\Controllers\Platform\OrderController as PlatformOrderController;
 use App\Http\Controllers\Platform\PlatformController;
@@ -121,6 +122,7 @@ Route::middleware('auth')->group(function () {
         Route::view('/not-eligible', 'not-eligible')->name('not-eligible');
 
         Route::get('/dashboard', [DeskController::class, 'dashboard'])->name('dashboard');
+        Route::post('/dashboard/branch', [OfficeController::class, 'viewBranch'])->name('branch.view');
         Route::get('/pos', [DeskController::class, 'pos'])->name('pos');
         Route::post('/pos', [DeskController::class, 'sell'])->name('pos.store');
         Route::get('/pos/payments/{order}', [PosPaymentController::class, 'show'])->name('pos.payments.show');
@@ -216,6 +218,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/payroll/{payroll}/pay', [OfficeController::class, 'payPayroll'])->name('payroll.pay');
         Route::get('/branches', [OfficeController::class, 'branches'])->name('branches');
         Route::post('/branches', [OfficeController::class, 'storeBranch'])->name('branches.store');
+        Route::post('/branches/keep', [OfficeController::class, 'keepBranches'])->name('branches.keep');
         Route::put('/branches/{branch}', [OfficeController::class, 'updateBranch'])->name('branches.update');
         Route::post('/branches/{branch}/status', [OfficeController::class, 'toggleBranch'])->name('branches.status');
         Route::get('/settings', [OfficeController::class, 'settings'])->name('settings');
@@ -322,10 +325,20 @@ Route::middleware('auth')->group(function () {
             Route::post('/settings/contact', [PlatformController::class, 'updateContact'])->name('admin.settings.contact');
             Route::post('/settings/payments', [PlatformController::class, 'updatePayments'])->name('admin.settings.payments');
             Route::post('/settings/whatsapp', [PlatformController::class, 'updateZohoWhatsApp'])->name('admin.settings.whatsapp');
+            Route::post('/settings/whatsapp/meta', [PlatformController::class, 'updateMetaWhatsApp'])->name('admin.settings.meta');
+            Route::post('/settings/whatsapp/meta/reveal', [PlatformController::class, 'revealMetaWhatsApp'])->middleware('throttle:5,1')->name('admin.settings.meta.reveal');
+            Route::post('/settings/whatsapp/meta/test', [PlatformController::class, 'testMetaWhatsApp'])->middleware('throttle:5,1')->name('admin.settings.meta.test');
             Route::post('/settings/whatsapp/cpaas', [PlatformController::class, 'updateZohoCpaas'])->name('admin.settings.cpaas');
             Route::post('/settings/whatsapp/cpaas/test', [PlatformController::class, 'testZohoCpaas'])->middleware('throttle:5,1')->name('admin.settings.cpaas.test');
             Route::post('/settings/analytics', [PlatformController::class, 'updateAnalytics'])->name('admin.settings.analytics');
             Route::post('/settings/delivery', [PlatformController::class, 'updateDelivery'])->name('admin.settings.delivery');
+            Route::post('/settings/delivery/account', [PlatformController::class, 'updateFezAccount'])->name('admin.settings.fez');
+            Route::post('/settings/delivery/account/test', [PlatformController::class, 'testFezAccount'])->middleware('throttle:5,1')->name('admin.settings.fez.test');
+            Route::post('/settings/delivery/account/reveal', [PlatformController::class, 'revealFezAccount'])->middleware('throttle:5,1')->name('admin.settings.fez.reveal');
+            Route::post('/settings/delivery/account/webhook', [PlatformController::class, 'registerFezWebhook'])->middleware('throttle:3,1')->name('admin.settings.fez.webhook');
+            Route::get('/deliveries', [AdminDeliveryController::class, 'index'])->name('admin.deliveries');
+            Route::post('/deliveries/{delivery}/charge', [AdminDeliveryController::class, 'charge'])->name('admin.deliveries.charge');
+            Route::post('/deliveries/shops/{tenant}/clear', [AdminDeliveryController::class, 'clear'])->name('admin.deliveries.clear');
             Route::get('/support', [AdminSupportController::class, 'index'])->name('admin.support');
             Route::get('/support/{ticket}', [AdminSupportController::class, 'show'])->name('admin.support.show');
             Route::post('/support/{ticket}/claim', [AdminSupportController::class, 'claim'])->name('admin.support.claim');

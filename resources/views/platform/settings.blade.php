@@ -88,14 +88,70 @@
         </section>
 
         <section class="card">
+            <p class="kicker band">SalesDock Fez account</p>
+            <p class="muted" style="margin-bottom:0.75rem">One Fez Business account that SalesDock uses to deliver for every shop. SalesDock keeps the delivery fee from each online payment, and Fez charges this account's wallet. Saving it here changes nothing for shops until you switch it on under Delivery below.</p>
+            @if ($fezAccount)
+                <div class="info-row"><span>Status</span><strong>{{ $fezAccount->status === 'CONNECTED' ? 'Connected' : 'Not connected' }}{{ $fezAccount->orgName ? ' as '.$fezAccount->orgName : '' }}</strong></div>
+                @if ($fezAccount->lastError)
+                    <p class="note ended">{{ $fezAccount->lastError }}</p>
+                @endif
+            @endif
+            <form method="post" action="{{ route('admin.settings.fez') }}" data-busy class="contact-form">
+                @csrf
+                <x-ui.select name="environment" label="Account type" :value="old('environment', $fezAccount->environment ?? 'production')" :options="['production' => 'Live (businessportal.fezdelivery.co)', 'sandbox' => 'Test (b2b-dev.fezdelivery.co)']" />
+                <label class="ui-field">
+                    <span>Fez login</span>
+                    <input name="fezUserId" maxlength="255" autocomplete="off" placeholder="{{ $fezAccount ? 'Saved: '.$fezAccount->maskedUserId().' (leave blank to keep)' : 'Usually the email you sign in to Fez with' }}" @required(! $fezAccount)>
+                </label>
+                <label class="ui-field">
+                    <span>Fez password</span>
+                    <input type="password" name="fezPassword" maxlength="255" autocomplete="new-password" placeholder="{{ $fezAccount ? 'Saved. Leave blank to keep' : '' }}" @required(! $fezAccount)>
+                </label>
+                <label class="ui-field">
+                    <span>Fez secret key</span>
+                    <input type="password" name="fezSecretKey" maxlength="255" autocomplete="off" placeholder="{{ $fezAccount?->secretKey ? 'Saved. Leave blank to keep' : 'Leave blank. Fez fills it in when you connect' }}">
+                </label>
+                <div class="wide">
+                    <button type="submit" data-loading="Connecting…"><span data-label>Save and connect</span></button>
+                </div>
+            </form>
+            @if ($fezAccount)
+                <div style="display:flex;flex-wrap:wrap;gap:0.5rem;margin-top:1rem">
+                    <form method="post" action="{{ route('admin.settings.fez.test') }}" data-busy>
+                        @csrf
+                        <button type="submit" class="ghost" data-loading="Testing…"><span data-label>Test connection</span></button>
+                    </form>
+                    <form method="post" action="{{ route('admin.settings.fez.webhook') }}" data-busy>
+                        @csrf
+                        <button type="submit" class="ghost" data-loading="Registering…"><span data-label>Get delivery updates from Fez</span></button>
+                    </form>
+                </div>
+                <x-ui.reveal-keys :action="route('admin.settings.fez.reveal')" :fields="['user_id' => 'Fez login', 'password' => 'Fez password', 'secret_key' => 'Fez secret key']" />
+            @endif
+        </section>
+
+        <section class="card">
             <p class="kicker band">Delivery (Fez)</p>
-            <p class="muted" style="margin-bottom:0.75rem">Each merchant connects their own Fez Business account under Settings → Delivery and funds Fez directly. SalesDock never collects delivery top-ups. Use this section only for the global switch, API endpoints, and support links. Connected merchant accounts: <strong>{{ $deliveryAccounts }}</strong>. Deliveries needing attention: <strong>{{ $deliveryAttention }}</strong>.</p>
+            <p class="muted" style="margin-bottom:0.75rem">{{ $delivery['shared'] ? 'New deliveries are booked and paid for on the SalesDock Fez account.' : 'Each shop books deliveries on its own Fez account.' }} Shops with their own Fez login: <strong>{{ $deliveryAccounts }}</strong>. Deliveries needing attention: <strong>{{ $deliveryAttention }}</strong>.</p>
+            @if ($delivery['shared'] && $sharedProblem)
+                <p class="note ended">Customers cannot choose doorstep delivery right now. {{ $sharedProblem }}</p>
+            @endif
             <form method="post" action="{{ route('admin.settings.delivery') }}" data-busy class="contact-form">
                 @csrf
                 <label class="ui-field wide" style="display:flex;align-items:center;gap:0.5rem">
                     <input type="checkbox" name="enabled" value="1" @checked(old('enabled', $delivery['enabled']))>
-                    <span>Enable Fez delivery platform-wide</span>
+                    <span>Offer doorstep delivery on SalesDock</span>
                 </label>
+                <label class="ui-field wide" style="display:flex;align-items:center;gap:0.5rem">
+                    <input type="checkbox" name="shared" value="1" @checked(old('shared', $delivery['shared']))>
+                    <span>Use the SalesDock Fez account for every shop</span>
+                </label>
+                <p class="muted wide" style="margin:0">While this is on, customers must pay online for doorstep delivery, SalesDock keeps the delivery fee, and the shop pays Paystack's fee on those orders. Products need a weight before they can be delivered. Deliveries already booked finish on the shop's own account. Get Fez's written agreement before switching this on.</p>
+                <label class="ui-field">
+                    <span>Most to take from a shop's online payment for money it owes (%)</span>
+                    <input type="number" name="recovery_percent" min="0" max="50" step="0.5" value="{{ old('recovery_percent', $delivery['recovery_percent']) }}">
+                </label>
+                <p class="muted wide" style="margin:0">0 takes nothing. Raise it only after shops have accepted this in the merchant terms. What each shop owes is under <a href="{{ route('admin.deliveries') }}">Deliveries</a>.</p>
                 <label class="ui-field">
                     <span>Sandbox API base URL</span>
                     <input type="url" name="sandbox_base_url" value="{{ old('sandbox_base_url', $delivery['sandbox_base_url']) }}" placeholder="https://apisandbox.fezdelivery.co/v1">
@@ -112,7 +168,7 @@
                     <span>Fez support URL</span>
                     <input type="url" name="support_url" value="{{ old('support_url', $delivery['support_url']) }}" placeholder="https://…">
                 </label>
-                <p class="muted wide" style="margin:0">Fez sends updates to this SalesDock webhook URL. Enter it in the Fez portal, not in the API boxes above: <code>{{ $fezWebhook }}</code></p>
+                <p class="muted wide" style="margin:0">Fez sends updates to a SalesDock webhook URL. Register it with the button for each account. It never goes in the API boxes above: <code>{{ $fezWebhook }}</code></p>
                 <div class="wide">
                     <button type="submit" data-loading="Saving…"><span data-label>Save delivery settings</span></button>
                 </div>
@@ -135,7 +191,87 @@
         </section>
 
         <section class="card">
-            <p class="kicker band">WhatsApp (Zoho CPaaS)</p>
+            <p class="kicker band">WhatsApp (Meta)</p>
+            <p class="muted" style="margin-bottom:0.75rem">Sends signup codes, low-stock alerts to shop owners, purchase orders to suppliers and order updates to online customers straight through Meta. Each message needs a template approved in WhatsApp Manager. Leave a template name blank until Meta approves it. People signing up are offered WhatsApp only while this is on and the signup code template is filled in. Online customers can tick a box for order updates at checkout only while this is on and an order template is filled in. While this is on, the Zoho connections below are not used for alerts.</p>
+            <form method="post" action="{{ route('admin.settings.meta') }}" data-busy class="contact-form" autocomplete="off">
+                @csrf
+                <label class="ui-field wide" style="display:flex;align-items:center;gap:0.5rem">
+                    <input type="checkbox" name="meta_enabled" value="1" @checked(old('meta_enabled', $meta['enabled']))>
+                    <span>Send WhatsApp messages through Meta</span>
+                </label>
+                <label class="ui-field">
+                    <span>Phone number ID {{ $meta['has_phone_number_id'] ? '(saved: '.$meta['phone_number_id_hint'].')' : '' }}</span>
+                    <input type="text" name="meta_phone_number_id" value="{{ old('meta_phone_number_id') }}" inputmode="numeric" maxlength="40" placeholder="{{ $meta['has_phone_number_id'] ? 'Leave blank to keep current' : '' }}" autocomplete="off">
+                </label>
+                <label class="ui-field">
+                    <span>Access token {{ $meta['has_access_token'] ? '(saved)' : '' }}</span>
+                    <input type="password" name="meta_access_token" value="" maxlength="1000" placeholder="{{ $meta['has_access_token'] ? 'Leave blank to keep current' : '' }}" autocomplete="new-password">
+                </label>
+                <label class="ui-field">
+                    <span>Signup code template</span>
+                    <input type="text" name="meta_otp_template" value="{{ old('meta_otp_template', $meta['otp_template']) }}" placeholder="signup_code">
+                </label>
+                <label class="ui-field">
+                    <span>Low-stock template</span>
+                    <input type="text" name="meta_restock_template" value="{{ old('meta_restock_template', $meta['restock_template']) }}" placeholder="low_stock_alert">
+                </label>
+                <label class="ui-field">
+                    <span>Purchase order template</span>
+                    <input type="text" name="meta_purchase_order_template" value="{{ old('meta_purchase_order_template', $meta['purchase_order_template']) }}" placeholder="purchase_order">
+                </label>
+                <label class="ui-field">
+                    <span>Order received template</span>
+                    <input type="text" name="meta_order_placed_template" value="{{ old('meta_order_placed_template', $meta['order_placed_template']) }}" placeholder="order_received">
+                </label>
+                <label class="ui-field">
+                    <span>Payment confirmed template</span>
+                    <input type="text" name="meta_order_paid_template" value="{{ old('meta_order_paid_template', $meta['order_paid_template']) }}" placeholder="order_payment_confirmed">
+                </label>
+                <label class="ui-field">
+                    <span>Template language code</span>
+                    <input type="text" name="meta_language" value="{{ old('meta_language', $meta['language']) }}" maxlength="15" placeholder="en_US">
+                </label>
+                <details class="wide">
+                    <summary>Template wording to submit to Meta</summary>
+                    <p class="muted" style="margin-top:0.5rem"><strong>Signup code:</strong> choose the Authentication category with a “Copy code” button. Meta supplies the wording.</p>
+                    <p class="muted" style="margin-top:0.5rem"><strong>Low stock (Utility):</strong> Hello @{{1}}, your stock of @{{2}} is low. You have @{{3}} left and your alert level is @{{4}}. We drafted purchase order @{{5}} to @{{6}}. Please review it in SalesDock before it is sent.</p>
+                    <p class="muted" style="margin-top:0.5rem"><strong>Purchase order (Utility):</strong> Hello @{{1}}, @{{2}} has sent you purchase order @{{3}}. Items: @{{4}}. Total: @{{5}}. To confirm or ask a question, please call the shop on @{{6}}. Replies to this WhatsApp number are not read.</p>
+                    <p class="muted" style="margin-top:0.5rem"><strong>Order received (Utility), for bank transfer orders:</strong> Thank you for ordering from @{{1}}. Your order number is @{{2}} and the total is @{{3}}. See how to pay and follow your order here: @{{4}} Replies to this WhatsApp number are not read.</p>
+                    <p class="muted" style="margin-top:0.5rem"><strong>Payment confirmed (Utility):</strong> Hello, @{{1}} has confirmed your payment for order @{{2}}. Amount paid: @{{3}}. Follow your order here: @{{4}} Replies to this WhatsApp number are not read.</p>
+                </details>
+                <div class="wide">
+                    <button type="submit" data-loading="Saving…"><span data-label>Save WhatsApp settings</span></button>
+                </div>
+            </form>
+
+            @if ($meta['has_phone_number_id'] || $meta['has_access_token'])
+                <x-ui.reveal-keys :action="route('admin.settings.meta.reveal')" :fields="['phone_number_id' => 'Phone number ID', 'access_token' => 'Access token']" />
+            @endif
+
+            <form method="post" action="{{ route('admin.settings.meta.test') }}" data-busy class="contact-form" style="margin-top:1rem">
+                @csrf
+                <label class="ui-field">
+                    <span>Test message</span>
+                    <select name="meta_test_message">
+                        <option value="otp" @selected(old('meta_test_message') === 'otp')>Signup code</option>
+                        <option value="restock" @selected(old('meta_test_message') === 'restock')>Low-stock alert</option>
+                        <option value="purchase_order" @selected(old('meta_test_message') === 'purchase_order')>Purchase order</option>
+                        <option value="order_placed" @selected(old('meta_test_message') === 'order_placed')>Order received</option>
+                        <option value="order_paid" @selected(old('meta_test_message') === 'order_paid')>Payment confirmed</option>
+                    </select>
+                </label>
+                <label class="ui-field">
+                    <span>Send it to</span>
+                    <input type="tel" name="meta_test_phone" value="{{ old('meta_test_phone') }}" maxlength="40" placeholder="0803 000 0000" required>
+                </label>
+                <div class="wide">
+                    <button type="submit" class="ghost" data-loading="Sending…"><span data-label>Send test message</span></button>
+                </div>
+            </form>
+        </section>
+
+        <section class="card">
+            <p class="kicker band">WhatsApp (Zoho CPaaS, not used while Meta is on)</p>
             <p class="muted" style="margin-bottom:0.75rem">Sends low-stock alerts to shop owners and purchase orders to suppliers. Connect a WhatsApp number and get both templates approved in Zoho CPaaS first. While this is on, it is used instead of SalesIQ for these messages. Emails still send.</p>
             <form method="post" action="{{ route('admin.settings.cpaas') }}" data-busy class="contact-form">
                 @csrf
@@ -177,7 +313,7 @@
 
         <section class="card">
             <p class="kicker band">WhatsApp (Zoho SalesIQ, older setup)</p>
-            <p class="muted" style="margin-bottom:0.75rem">Used for low-stock alerts and purchase orders only while Zoho CPaaS is off. Signup codes are sent by email. Create approved templates in Zoho/Meta first, then paste the IDs here. Leave secrets blank to keep saved values. Emails still send for every flow.</p>
+            <p class="muted" style="margin-bottom:0.75rem">Used for low-stock alerts and purchase orders only while Meta and Zoho CPaaS are both off. Create approved templates in Zoho/Meta first, then paste the IDs here. Leave secrets blank to keep saved values. Emails still send for every flow.</p>
             <form method="post" action="{{ route('admin.settings.whatsapp') }}" data-busy class="contact-form">
                 @csrf
                 <label class="ui-field wide" style="display:flex;align-items:center;gap:0.5rem">

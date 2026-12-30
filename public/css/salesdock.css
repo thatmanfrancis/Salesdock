@@ -1393,6 +1393,10 @@ a { color: var(--green); }
 
 .app .product-pick > span { color: #6b7280; font-size: 0.75rem; font-weight: 600; }
 
+.app .product-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+
+.app .product-pick[hidden], .app .product-chips:empty { display: none; }
+
 .app .product-chip {
   display: inline-flex;
   align-items: center;
@@ -3471,6 +3475,7 @@ body:has(.sf-search[open]) { overflow: hidden; }
 .sf-option:has(input:checked) { background: var(--sf-tint); border-color: var(--sf-text); box-shadow: inset 0 0 0 1px var(--sf-text); }
 .sf-option:has(input:focus-visible) { outline: 3px solid color-mix(in srgb, var(--sf-fill) 45%, #fff); outline-offset: 2px; }
 .sf-option input { width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--sf-text); outline: 0; }
+.sf-form .sf-option input[type="checkbox"] { width: 1.25rem; height: 1.25rem; min-height: 0; padding: 0; }
 .sf-option span { display: grid; gap: 0.1rem; }
 .sf-option strong { font-weight: 600; }
 .sf-option small { color: var(--sf-muted); font-size: 0.875rem; }
@@ -3686,6 +3691,9 @@ body:has(.sf-search[open]) { overflow: hidden; }
   color: #16a34a;
   font-size: 0.875rem;
 }
+
+.app .pos-product b s { color: #9ca3af; font-size: 0.7rem; font-weight: 400; }
+.app .pos-product b s[hidden] { display: none; }
 
 .app .pos-product small { color: #f87171; font-size: 0.65rem; display: block; }
 
@@ -4695,3 +4703,26 @@ body:has(.sf-search[open]) { overflow: hidden; }
 .app form.open-shop, .app .open-shop-bar form { display: inline-flex; margin: 0; padding: 0; gap: 0; background: none; border: 0; }
 .app .open-shop-bar { background: #111827; color: #fff; border-color: #111827; }
 .app .open-shop-bar button { flex: none; padding: 0.45rem 0.9rem; color: #111827; font-weight: 600; white-space: nowrap; background: #fff; border: 0; border-radius: 6px; cursor: pointer; }
+
+/* Branches */
+.app .branch-switch { display: inline-flex; flex-shrink: 0; margin: 0; padding: 0; gap: 0; background: none; border: 0; }
+.app .branch-switch label { display: flex; flex-direction: row; align-items: center; gap: 0.5rem; margin: 0; color: #6b7280; font-size: 0.8125rem; font-weight: 600; }
+.app .branch-switch select { width: auto; max-width: 13rem; margin: 0; padding: 0.4rem 0.6rem; color: #111827; font: inherit; background: #fff; border: 1px solid #d1d5db; border-radius: 6px; }
+.app .branch-here { flex-shrink: 0; max-width: 11rem; overflow: hidden; padding: 0.3rem 0.65rem; color: #166534; font-size: 0.8125rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; background: #dcfce7; border-radius: 999px; }
+.app .branch-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 1rem; }
+.app .branch-cards article { display: flex; flex-direction: column; gap: 0.85rem; padding: 1rem; background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; }
+.app .branch-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.app .branch-cards dl { display: grid; grid-template-columns: 1fr 1fr; gap: 0.65rem; margin: 0; }
+.app .branch-cards dt { color: #6b7280; font-size: 0.75rem; }
+.app .branch-cards dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.app .branch-cards form { margin: auto 0 0; padding: 0; background: none; border: 0; }
+.app .branch-cards button { width: 100%; }
+.app .pos-branches { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1rem; }
+.app .pos-branches form { margin: 0; padding: 0; background: none; border: 0; }
+.app .branch-keep label { display: flex; flex-direction: row; align-items: center; gap: 0.5rem; }
+.app .branch-keep input { width: auto; margin: 0; }
+@media (max-width: 800px) {
+  .app .branch-switch label > span { display: none; }
+  .app .branch-switch select { max-width: 8.5rem; font-size: 16px; }
+  .app .branch-here { max-width: 7rem; }
+}

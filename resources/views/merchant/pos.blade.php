@@ -54,6 +54,7 @@
                         if ($branchStock !== null) {
                             $available = min($available, (int) ($branchStock[$product->id] ?? 0));
                         }
+                        $selling = $prices[$product->id];
                     @endphp
                     <button
                         type="button"
@@ -62,7 +63,8 @@
                         data-name="{{ $product->name }}"
                         data-sku="{{ $product->sku }}"
                         data-barcode="{{ $product->barcode }}"
-                        data-price="{{ $product->price }}"
+                        data-price="{{ $selling['price'] }}"
+                        data-regular="{{ $selling['regular'] }}"
                         data-stock="{{ $available }}"
                         data-category="{{ $product->category }}"
                         @disabled($available <= 0)
@@ -77,7 +79,7 @@
                         </span>
                         <strong>{{ $product->name }}</strong>
                         <em>{{ $product->sku }}</em>
-                        <b>₦{{ number_format($product->price, 2) }}</b>
+                        <b><span data-price-now>₦{{ number_format($selling['price'], 2) }}</span> <s data-price-was @if (! $selling['promotion']) hidden @endif>₦{{ number_format($selling['regular'], 2) }}</s></b>
                         @if ($available <= 0)
                             <small>Out of stock</small>
                         @endif
@@ -287,6 +289,11 @@
                 input.name = 'qty[' + id + ']';
                 input.value = String(qty);
                 lines.append(input);
+                const shown = document.createElement('input');
+                shown.type = 'hidden';
+                shown.name = 'shown[' + id + ']';
+                shown.value = String(naira(product));
+                lines.append(shown);
                 const row = document.createElement('div');
                 row.className = 'pos-line';
                 row.innerHTML = '<div><strong></strong><b></b></div><div class="pos-step"><button type="button" data-step="-1">−</button><span></span><button type="button" data-step="1">+</button><button type="button" data-step="0">×</button></div>';
@@ -438,6 +445,7 @@
                 if (!res.ok) {
                     const err = await res.json().catch(() => ({}));
                     alert(err.message || 'Something went wrong. Please try again.');
+                    if (res.status === 422) refreshRegister();
                     btn.disabled = false;
                     btn.textContent = checkoutLabel;
                     return;
@@ -447,6 +455,7 @@
                     location.assign(data.paymentUrl);
                     return;
                 }
+                const paid = currentDue;
                 cart.clear();
                 btn.textContent = checkoutLabel;
                 form.elements.checkoutRequestId.value = crypto.randomUUID();
@@ -455,7 +464,7 @@
                     // Queued offline — show a different success state
                     document.getElementById('success-title').textContent = 'Sale saved offline';
                     document.getElementById('success-ref').textContent = 'Ref: ' + data.ref + ' (pending sync)';
-                    document.getElementById('success-total').textContent = money(currentDue);
+                    document.getElementById('success-total').textContent = money(paid);
                     document.getElementById('pos-print-receipt').closest('.pos-modal-foot').querySelector('a').hidden = true;
                     document.querySelector('.pos-receipt-prompt').textContent = 'Sale queued — will sync when online.';
                 } else {
@@ -504,7 +513,24 @@
         });
 
         let refreshingStock = false;
-        setInterval(async () => {
+        function showPrices(prices) {
+            // The cashier is taking cash for the total on screen. The server checks it when they finish.
+            if (!prices || !cashModal.hidden) return;
+            let changed = false;
+            grid.querySelectorAll('.pos-product').forEach((product) => {
+                const selling = prices[product.dataset.id];
+                if (!selling || (Number(product.dataset.price) === selling.price && Number(product.dataset.regular) === selling.regular)) return;
+                product.dataset.price = String(selling.price);
+                product.dataset.regular = String(selling.regular);
+                product.querySelector('[data-price-now]').textContent = money(selling.price);
+                const was = product.querySelector('[data-price-was]');
+                was.textContent = money(selling.regular);
+                was.hidden = selling.price >= selling.regular;
+                changed = true;
+            });
+            if (changed) paint();
+        }
+        async function refreshRegister() {
             if (document.hidden || !navigator.onLine || refreshingStock) return;
             refreshingStock = true;
             try {
@@ -552,8 +578,10 @@
                     product.dataset.stock = String(available);
                     product.disabled = available <= 0;
                 });
+                showPrices(data.prices);
             } catch {} finally { refreshingStock = false; }
-        }, 10000);
+        }
+        setInterval(refreshRegister, 10000);
 
         // Cash modal logic
         document.getElementById('cash-tendered').addEventListener('input', () => {

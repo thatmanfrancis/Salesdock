@@ -11,8 +11,8 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Outbound WhatsApp for low-stock alerts and purchase orders. Zoho CPaaS is used when it is enabled;
- * otherwise the direct Meta connection or the older Zoho SalesIQ templates are used.
+ * Outbound WhatsApp for low-stock alerts and purchase orders. Meta's own API is used when it is enabled;
+ * otherwise the older Zoho CPaaS or Zoho SalesIQ connection is used.
  */
 class ZohoWhatsApp
 {
@@ -48,13 +48,14 @@ class ZohoWhatsApp
      */
     public function sendRestockAlert(string $phone, array $placeholders, ?string $name = null): bool
     {
+        $meta = app(MetaWhatsApp::class);
+        if ($meta->enabled()) {
+            return $meta->sendRestockAlert($phone, $placeholders);
+        }
+
         $cpaas = app(ZohoCpaas::class);
         if ($cpaas->enabled()) {
             return $cpaas->sendTemplate($phone, PlatformSetting::zohoCpaas()['restock_template'], $placeholders, $placeholders['order_ref'] ?? null);
-        }
-
-        if (config('services.meta_whatsapp.enabled')) {
-            return app(MetaWhatsApp::class)->sendTemplate($phone, (string) config('services.meta_whatsapp.restock_template'), $placeholders);
         }
 
         $templateId = PlatformSetting::zohoWhatsApp()['restock_template_id'];
@@ -70,13 +71,14 @@ class ZohoWhatsApp
      */
     public function sendPurchaseOrder(string $phone, array $placeholders, ?string $name = null): bool
     {
+        $meta = app(MetaWhatsApp::class);
+        if ($meta->enabled()) {
+            return $meta->sendPurchaseOrder($phone, $placeholders);
+        }
+
         $cpaas = app(ZohoCpaas::class);
         if ($cpaas->enabled()) {
             return $cpaas->sendTemplate($phone, PlatformSetting::zohoCpaas()['purchase_order_template'], $placeholders, $placeholders['order_ref'] ?? null);
-        }
-
-        if (config('services.meta_whatsapp.enabled')) {
-            return app(MetaWhatsApp::class)->sendTemplate($phone, (string) config('services.meta_whatsapp.purchase_order_template'), $placeholders);
         }
 
         $templateId = PlatformSetting::zohoWhatsApp()['purchase_order_template_id'];

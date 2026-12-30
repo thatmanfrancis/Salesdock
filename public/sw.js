@@ -1,6 +1,6 @@
 // SalesDock Service Worker — POS Offline Mode
 // Version bump this string whenever CSS/JS changes to force cache refresh
-const CACHE    = 'salesdock-v4';
+const CACHE    = 'salesdock-v5';
 const DB_NAME  = 'salesdock-offline';
 const DB_VER   = 1;
 const STORE    = 'pending-sales';
@@ -198,6 +198,8 @@ async function syncPendingSales(client) {
           fd.append(key, value);
         }
       }
+      // Tells the server when the customer paid, so a promotion that has since changed does not change the sale.
+      if (sale._queuedAt) fd.append('soldOfflineAt', sale._queuedAt);
       const response = await fetch('/pos', {
         method: 'POST',
         headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },

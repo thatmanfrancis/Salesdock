@@ -36,7 +36,7 @@
             <thead><tr><th>Item</th><th class="number">Qty</th><th class="number">Amount</th></tr></thead>
             <tbody>
                 @foreach ($items as $item)
-                    <tr><td>{{ $names[$item->productId] ?? 'Product' }}<br>{{ $money($item->unitPrice) }} each</td><td class="number">{{ $item->quantity }}</td><td class="number">{{ $money($item->lineTotal) }}</td></tr>
+                    <tr><td>{{ $names[$item->productId] ?? 'Product' }}<br>{{ $money($item->unitPrice) }} each @if ((float) $item->discountAmount > 0)(was {{ $money($item->originalPrice) }})@endif</td><td class="number">{{ $item->quantity }}</td><td class="number">{{ $money($item->lineTotal) }}</td></tr>
                 @endforeach
                 <tr><td colspan="2">Items subtotal</td><td class="number">{{ $money($order->totalAmount) }}</td></tr>
                 @if ((float) $order->discountAmount > 0)<tr><td colspan="2">Discount</td><td class="number">−{{ $money($order->discountAmount) }}</td></tr>@endif

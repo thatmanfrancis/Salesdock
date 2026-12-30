@@ -6,8 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\Tenant;
 use App\Models\TenantRegistration;
 use App\Models\User;
+use App\Services\MetaWhatsApp;
 use App\Services\TenantProvisioner;
 use App\Support\AuthMail;
+use App\Support\PhoneNumber;
 use App\Support\Turnstile;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -21,9 +23,11 @@ use Illuminate\View\View;
 
 class RegisterController extends Controller
 {
+    public function __construct(private readonly MetaWhatsApp $whatsApp) {}
+
     public function create(): View
     {
-        return view('auth.register');
+        return view('auth.register', ['whatsAppCodes' => $this->whatsApp->canSendOtp()]);
     }
 
     public function verificationForm(Request $request): View
@@ -36,6 +40,7 @@ class RegisterController extends Controller
         return view('auth.verification', [
             'email' => $request->session()->get('verification_email', ''),
             'pending' => $pending,
+            'whatsAppCodes' => $this->whatsApp->canSendOtp(),
         ]);
     }
 
@@ -46,7 +51,11 @@ class RegisterController extends Controller
             'businessName' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255'],
             'password' => ['required', 'string', 'min:8', 'max:72', 'confirmed'],
+            'channel' => ['nullable', 'string', 'in:email,whatsapp'],
+            'phone' => ['nullable', 'string', 'max:40'],
         ]);
+        $byWhatsApp = ($data['channel'] ?? 'email') === 'whatsapp' && $this->whatsApp->canSendOtp();
+        $phone = $byWhatsApp ? $this->nigerianMobile($data['phone'] ?? null) : null;
         $email = strtolower(trim($data['email']));
         if (User::query()->whereRaw('lower(email) = ?', [$email])->exists()
             || Tenant::withTrashed()->whereRaw('lower(email) = ?', [$email])->exists()) {
@@ -70,12 +79,13 @@ class RegisterController extends Controller
         $registration = TenantRegistration::query()->create([
             'ownerName' => $data['businessName'], 'businessName' => $data['businessName'], 'email' => $email,
             'passwordHash' => Hash::make($data['password']),
-            'verificationChannel' => 'email',
+            'phone' => $phone,
+            'verificationChannel' => $byWhatsApp ? 'whatsapp' : 'email',
         ]);
         $request->session()->regenerate();
         $request->session()->put(['pending_registration' => $registration->id, 'verification_email' => $email]);
 
-        return $this->sendCode($registration);
+        return $this->sendCode($registration, byWhatsApp: $byWhatsApp);
     }
 
     public function resend(Request $request): RedirectResponse
@@ -83,6 +93,7 @@ class RegisterController extends Controller
         $data = $request->validate([
             'email' => ['required', 'email', 'max:255'],
             'password' => ['nullable', 'string', 'max:72'],
+            'channel' => ['nullable', 'string', 'in:email,whatsapp'],
         ]);
         $email = strtolower(trim($data['email']));
         $registration = TenantRegistration::query()->where('email', $email)->first();
@@ -102,7 +113,8 @@ class RegisterController extends Controller
         $request->session()->regenerate();
         $request->session()->put('pending_registration', $registration->id);
 
-        return $this->sendCode($registration);
+        return $this->sendCode($registration, byWhatsApp: ($data['channel'] ?? 'email') === 'whatsapp'
+            && filled($registration->phone) && $this->whatsApp->canSendOtp());
     }
 
     public function verifyOtp(Request $request, TenantProvisioner $provisioner): RedirectResponse
@@ -175,9 +187,9 @@ class RegisterController extends Controller
         return redirect()->route('register.verification')->withErrors(['otp' => $message]);
     }
 
-    private function sendCode(TenantRegistration $registration, bool $legacy = false): RedirectResponse
+    private function sendCode(TenantRegistration $registration, bool $legacy = false, bool $byWhatsApp = false): RedirectResponse
     {
-        $code = DB::transaction(function () use ($registration, $legacy): ?string {
+        $code = DB::transaction(function () use ($registration, $legacy, $byWhatsApp): ?string {
             $pending = TenantRegistration::query()->lockForUpdate()->find($registration->id);
             if (! $pending || $pending->accountVerified() || $pending->verificationSentAt?->gt(now()->subMinute())) {
                 return null;
@@ -186,7 +198,7 @@ class RegisterController extends Controller
                 $code = (string) random_int(100000, 999999);
             } while ($pending->verifyOtpHash && Hash::check($code, $pending->verifyOtpHash));
             $pending->update([
-                'verificationChannel' => $legacy ? null : 'email', 'verifyToken' => $legacy ? Str::random(64) : null,
+                'verificationChannel' => $legacy ? null : ($byWhatsApp ? 'whatsapp' : 'email'), 'verifyToken' => $legacy ? Str::random(64) : null,
                 'verifyOtpHash' => Hash::make($code), 'verifyTokenExp' => now()->addMinutes(10), 'verificationSentAt' => now(),
             ]);
 
@@ -194,6 +206,14 @@ class RegisterController extends Controller
         });
         if ($code === null) {
             return redirect()->route('register.verification')->with('status', 'If the signup details match, a new verification code will be sent.');
+        }
+
+        if ($byWhatsApp) {
+            if ($this->whatsApp->sendOtp((string) $registration->phone, $code)) {
+                return redirect()->route('register.verification')->with('status', 'We sent a code to your WhatsApp.');
+            }
+            // The same code goes by email instead, so entering it proves the email address, not the phone.
+            $registration->refresh()->update(['verificationChannel' => 'email']);
         }
 
         $accepted = AuthMail::send($registration->email, $registration->businessName, 'Your SalesDock verification code', [
@@ -207,6 +227,19 @@ class RegisterController extends Controller
 
         return redirect()->route('register.verification')->with('status', ! $accepted && ! $legacy
             ? 'The email could not be sent. Try again in a minute.'
-            : 'If the signup details match, a new verification code will be sent.');
+            : ($byWhatsApp ? 'WhatsApp did not go through, so we emailed your code instead.' : 'If the signup details match, a new verification code will be sent.'));
+    }
+
+    /**
+     * Codes go to Nigerian mobiles only, which stops bots running up charges on expensive foreign numbers.
+     */
+    private function nigerianMobile(?string $phone): string
+    {
+        $number = PhoneNumber::e164($phone);
+        if ($number === null || preg_match('/^\+234[789][01]\d{8}$/', $number) !== 1) {
+            throw ValidationException::withMessages(['phone' => 'Enter a valid Nigerian WhatsApp number, such as 0803 000 0000, or choose email.']);
+        }
+
+        return $number;
     }
 }

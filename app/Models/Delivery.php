@@ -42,6 +42,8 @@ class Delivery extends Model
         return [
             'quotedFee' => 'decimal:2',
             'actualFee' => 'decimal:2',
+            'feeCollected' => 'decimal:2',
+            'feeCollectedAt' => 'datetime',
             'weightKg' => 'decimal:2',
             'pickup' => 'array',
             'recipient' => 'array',
@@ -52,6 +54,18 @@ class Delivery extends Model
             'createdAt' => 'datetime',
             'updatedAt' => 'datetime',
         ];
+    }
+
+    /** SalesDock pays for this delivery from its own account. Otherwise the shop's own Fez account pays. */
+    public function paidBySalesDock(): bool
+    {
+        return $this->billedTo === 'PLATFORM';
+    }
+
+    /** SalesDock spends its own money only after the payment company has confirmed the customer's. */
+    public function mayBeBooked(): bool
+    {
+        return ! $this->paidBySalesDock() || $this->feeCollectedAt !== null;
     }
 
     public function order(): BelongsTo
@@ -72,13 +86,18 @@ class Delivery extends Model
     /** What staff should do about this delivery when the order is refunded. */
     public function refundReminder(): ?string
     {
-        return match (true) {
+        $reminder = match (true) {
             in_array($this->status, ['DELIVERED', 'CANCELLED', 'RETURNED'], true) => null,
             ! $this->providerOrderNo && in_array($this->status, ['NOT_BOOKED', 'BOOKING_FAILED'], true) => 'Its Fez delivery has not been booked, so do not book it if the parcel should stay with you.',
             ! $this->providerOrderNo => 'Its Fez booking is unconfirmed. Open the order and refresh the delivery status before deciding what to do.',
             in_array($this->status, self::CANCELLABLE_STATUSES, true) => 'Its Fez delivery is still active. Open the order and cancel it if the parcel should not go out.',
-            default => 'Fez already has the parcel. Contact Fez if it should come back.',
+            default => $this->paidBySalesDock()
+                ? 'The rider already has the parcel. Contact SalesDock support if it should come back.'
+                : 'Fez already has the parcel. Contact Fez if it should come back.',
         };
+
+        // Shops on SalesDock's account have no Fez account of their own to look for.
+        return $reminder !== null && $this->paidBySalesDock() ? str_replace(' Fez ', ' ', $reminder) : $reminder;
     }
 
     public function customerStatus(): string

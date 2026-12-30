@@ -28,7 +28,7 @@ class PlanTour
         ['path' => '/branches', 'title' => 'Run more than one branch', 'body' => 'Add branches, keep separate stock for each one, and move stock between them when one runs low.', 'cta' => 'Open Branches'],
         ['path' => '/staff', 'title' => 'Bring in your team', 'body' => 'Invite cashiers and managers with their own logins and PINs, and control exactly what each role can do.', 'cta' => 'Open Staff'],
         ['path' => '/suppliers', 'title' => 'Restock from suppliers', 'body' => 'Keep supplier contacts, raise purchase orders, and receive deliveries straight into stock.', 'cta' => 'Open Suppliers'],
-        ['path' => '/promotions', 'title' => 'Run promotions', 'body' => 'Create discounts and promo codes that apply automatically at the POS and on your online store.', 'cta' => 'Open Promotions'],
+        ['path' => '/promotions', 'title' => 'Run promotions', 'body' => 'Take a percentage or fixed amount off one product, several products or the whole store. Prices change automatically at the POS and on your online store.', 'cta' => 'Open Promotions'],
         ['path' => '/analytics', 'title' => 'See how you are doing', 'body' => 'Sales trends, best sellers, and staff performance, with reports you can download as PDF.', 'cta' => 'Open Analytics'],
         ['path' => '/financials/ledger', 'title' => 'Track the money', 'body' => 'Your ledger, profit and loss, and expenses in one place, ready for your accountant.', 'cta' => 'Open Financials'],
         ['path' => '/payroll', 'title' => 'Pay your staff', 'body' => 'Record salaries, bonuses and deductions, and print payslips for each pay run.', 'cta' => 'Open Payroll'],

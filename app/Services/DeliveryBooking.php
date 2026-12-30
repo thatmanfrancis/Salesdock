@@ -7,8 +7,13 @@ use App\Models\DeliveryAccount;
 use App\Models\DeliveryEvent;
 use App\Models\Notification;
 use App\Models\Order;
+use App\Models\PlatformSetting;
 use App\Models\Product;
+use App\Models\Refund;
 use App\Models\Tenant;
+use App\Support\AuthMail;
+use App\Support\BranchAccess;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
@@ -34,6 +39,7 @@ class DeliveryBooking
                 'deliveryAccountId' => $account->id,
                 'branchId' => $order->branchId,
                 'provider' => 'FEZ',
+                'billedTo' => $this->fez->shared() ? 'PLATFORM' : 'SHOP',
                 'reference' => 'SD-FEZ-'.strtoupper(substr($order->paymentRef ?: $order->id, -10)),
                 'status' => 'NOT_BOOKED',
                 'quotedFee' => $quotedFee,
@@ -42,6 +48,25 @@ class DeliveryBooking
                 'recipient' => $recipient,
             ]
         );
+    }
+
+    /**
+     * SalesDock carries the cost of a wrong weight on its own account, so it does not guess one.
+     *
+     * @return ?string The first product in the cart that needs a weight before SalesDock can deliver it.
+     */
+    public function missingWeight(iterable $lines): ?string
+    {
+        if (! $this->fez->shared()) {
+            return null;
+        }
+        foreach ($lines as $line) {
+            if ((float) ($line['product']->weightKg ?? 0) <= 0) {
+                return $line['product']->name;
+            }
+        }
+
+        return null;
     }
 
     public function cartWeightKg(string $tenantId, iterable $lines, DeliveryAccount $account): float
@@ -73,6 +98,12 @@ class DeliveryBooking
                 throw new RuntimeException('Confirm customer payment before booking delivery.');
             }
             if (! in_array($delivery->status, ['BOOKING', 'BOOKING_UNCERTAIN'], true)) {
+                if (! $delivery->mayBeBooked()) {
+                    throw new RuntimeException('SalesDock books this delivery only after the payment company confirms the customer\'s payment. Marking the order as paid is not enough.');
+                }
+                if ($delivery->paidBySalesDock() && (float) Refund::query()->where('orderId', $delivery->orderId)->whereIn('status', ['APPROVED', 'PROCESSED'])->sum('amount') >= (float) $delivery->order->netAmount) {
+                    throw new RuntimeException('This order has been refunded, so its delivery cannot be booked.');
+                }
                 $create = true;
                 $delivery->forceFill(['status' => 'BOOKING_UNCERTAIN', 'lastError' => 'Awaiting confirmation from Fez.'])->save();
             }
@@ -126,7 +157,7 @@ class DeliveryBooking
             }
             $delivery->forceFill(['status' => $status, 'lastError' => $e->getMessage()])->save();
             $this->event($delivery, $status, $e->getMessage());
-            $this->notifyMerchant($delivery, $status === 'BOOKING_UNCERTAIN'
+            $this->notify($delivery, $status === 'BOOKING_UNCERTAIN'
                 ? 'Fez booking needs confirmation'
                 : 'Fez delivery booking failed', $status === 'BOOKING_UNCERTAIN'
                 ? 'SalesDock could not confirm the Fez booking for order '.$delivery->reference.'. Check Fez before retrying so the delivery is not duplicated.'
@@ -171,7 +202,7 @@ class DeliveryBooking
                     'trackingHistory' => is_array($history) ? $history : $delivery->trackingHistory,
                     'proofOfDelivery' => (string) ($body['proofOfDelivery'] ?? $body['recievedBySignature'] ?? $delivery->proofOfDelivery ?? '') ?: $delivery->proofOfDelivery,
                     'deliveredAt' => $status === 'DELIVERED' ? ($delivery->deliveredAt ?? now()) : $delivery->deliveredAt,
-                    'lastError' => $status === 'AWAITING_FEZ_PAYMENT' ? 'Fez is waiting for payment from the merchant Fez wallet. Top up in Fez, then refresh/retry here.' : null,
+                    'lastError' => $status === 'AWAITING_FEZ_PAYMENT' ? ($delivery->paidBySalesDock() ? 'Fez is waiting for payment from the SalesDock wallet.' : 'Fez is waiting for payment from the merchant Fez wallet. Top up in Fez, then refresh/retry here.') : null,
                 ])->save();
 
                 $this->event($delivery, $status, $providerStatus ?: 'Fez status refreshed.', $detail);
@@ -180,7 +211,7 @@ class DeliveryBooking
             });
 
             if ($delivery->status === 'AWAITING_FEZ_PAYMENT') {
-                $this->notifyMerchant($delivery, 'Fez wallet needs funds', 'Fez created delivery '.$delivery->providerOrderNo.' but it is waiting for wallet payment. Top up in the Fez app or Business Portal, then use Refresh on this order.');
+                $this->notify($delivery, 'Fez wallet needs funds', 'Fez created delivery '.$delivery->providerOrderNo.' but it is waiting for wallet payment. Top up in the Fez app or Business Portal, then use Refresh on this order.');
             }
 
             $this->notifyIfNewProblem($delivery, $previousStatus);
@@ -285,6 +316,18 @@ class DeliveryBooking
      */
     public function pickupSnapshot(DeliveryAccount $account, Tenant $tenant): array
     {
+        // The rider collects from the branch that packs online orders, once that branch has a full address.
+        $branch = BranchAccess::multi($tenant->id)
+            ? BranchAccess::all($tenant->id)->firstWhere('id', BranchAccess::online($tenant->id)) : null;
+        if ($branch?->address && $branch->state) {
+            return [
+                'name' => $tenant->name.' '.$branch->name,
+                'phone' => $branch->phone ?: $account->pickupPhone ?: $tenant->phone,
+                'address' => $branch->address,
+                'state' => $branch->state,
+            ];
+        }
+
         return [
             'name' => $account->pickupName ?: $tenant->name,
             'phone' => $account->pickupPhone ?: $tenant->phone,
@@ -293,8 +336,13 @@ class DeliveryBooking
         ];
     }
 
-    private function account(Delivery $delivery): DeliveryAccount
+    /** The account that booked this delivery, or will. It stays the same if the shared account is switched on or off later. */
+    public function account(Delivery $delivery): DeliveryAccount
     {
+        if ($delivery->paidBySalesDock()) {
+            return DeliveryAccount::platform() ?? throw new RuntimeException('The SalesDock delivery account is not set up.');
+        }
+
         $account = $delivery->deliveryAccountId
             ? DeliveryAccount::query()->whereKey($delivery->deliveryAccountId)->first()
             : $this->fez->accountFor($delivery->tenantId);
@@ -320,7 +368,37 @@ class DeliveryBooking
             return;
         }
 
-        $this->notifyMerchant($delivery, 'Fez delivery needs attention', 'Fez reported "'.$delivery->providerStatus.'" for delivery '.$delivery->providerOrderNo.'. Open the order for details and contact Fez if it is not resolved.');
+        $this->notify($delivery, 'Fez delivery needs attention', 'Fez reported "'.$delivery->providerStatus.'" for delivery '.$delivery->providerOrderNo.'. Open the order for details and contact Fez if it is not resolved.');
+    }
+
+    /** Problems on SalesDock's account go to SalesDock's admins, because the shop cannot fix them. */
+    private function notify(Delivery $delivery, string $title, string $message): void
+    {
+        if (! $delivery->paidBySalesDock()) {
+            $this->notifyMerchant($delivery, $title, $message);
+
+            return;
+        }
+
+        $this->notifyMerchant($delivery, 'Delivery needs attention', $delivery->status === 'NEEDS_ATTENTION'
+            ? 'The rider reported a problem with delivery '.$delivery->providerOrderNo.'. Open the order for details.'
+            : 'The delivery for order '.$delivery->reference.' is delayed. SalesDock has been told. Open the order for details.');
+
+        // An empty wallet stops every shop, so one email an hour for each kind of problem is enough.
+        if (! Cache::add('delivery-alert:'.$title, true, now()->addHour())) {
+            return;
+        }
+        foreach (PlatformSetting::adminNotifyEmails() as $email) {
+            try {
+                AuthMail::send($email, 'SalesDock admin', $title, [
+                    'paragraphs' => [str_replace(['then retry here', 'then use Refresh on this order'], ['then retry from the order', 'then refresh the order'], $message), 'This is the SalesDock account, so it can affect every shop that offers doorstep delivery.'],
+                    'url' => route('admin.deliveries'),
+                    'label' => 'Open deliveries',
+                ]);
+            } catch (\Throwable $exception) {
+                report($exception);
+            }
+        }
     }
 
     private function notifyMerchant(Delivery $delivery, string $title, string $message): void

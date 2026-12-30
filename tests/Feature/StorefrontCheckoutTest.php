@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Delivery;
 use App\Models\DeliveryAccount;
 use App\Models\Order;
 use App\Models\PlatformSetting;
@@ -69,6 +70,29 @@ class StorefrontCheckoutTest extends TestCase
             ->assertJsonPath('cartCount', 3)->assertJsonPath("items.{$product->id}", 3)->assertJsonPath('subtotal', 28500);
         $this->putJson(route('store.cart.update', $tenant->slug), ['qty' => [$product->id => 99]])->assertUnprocessable();
         $this->putJson(route('store.cart.update', $tenant->slug), ['qty' => [$product->id => 0]])->assertOk()->assertJsonPath('cartCount', 0);
+    }
+
+    public function test_customers_never_see_the_delivery_company_name(): void
+    {
+        [$tenant, $product] = $this->shop();
+        $this->addToCart($tenant, $product);
+        $visible = fn (TestResponse $page): string => strip_tags(preg_replace('/<(script|style)\b.*?<\/\1>/s', '', $page->assertOk()->getContent()));
+
+        $checkout = $visible($this->get(route('store.checkout', $tenant->slug)));
+        $this->assertStringContainsString('Doorstep delivery', $checkout);
+        $this->assertStringNotContainsStringIgnoringCase('fez', $checkout);
+        $this->assertStringNotContainsStringIgnoringCase('fez', $this->getJson(route('store.delivery-quote', [$tenant->slug, 'state' => 'Lagos']))->assertOk()->getContent());
+
+        $this->placeOrder($tenant, ['method' => 'TRANSFER', 'deliveryMethod' => 'FEZ']);
+        $order = Order::query()->sole();
+        foreach (['PENDING' => 'NOT_BOOKED', 'COMPLETED' => 'PENDING_PICKUP'] as $status => $deliveryStatus) {
+            $order->forceFill(['status' => $status])->save();
+            Delivery::query()->where('orderId', $order->id)->update(['status' => $deliveryStatus, 'providerOrderNo' => $status === 'COMPLETED' ? 'ABC123' : null]);
+            $page = $visible($this->get(route('store.order', [$tenant->slug, $order->paymentRef])));
+            $this->assertStringContainsString('Doorstep delivery', $page);
+            $this->assertStringNotContainsStringIgnoringCase('fez', $page);
+        }
+        $this->assertStringContainsString('Tracking number: ABC123', $page);
     }
 
     public function test_order_page_tells_a_transfer_customer_how_to_pay(): void

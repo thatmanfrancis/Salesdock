@@ -29,14 +29,13 @@ class ZohoCpaasWhatsAppTest extends TestCase
         parent::setUp();
         $paths = array_values(array_filter(glob(database_path('migrations/*.php')), fn (string $path): bool => ! str_contains($path, 'create_branch_stocks_table')));
         $this->artisan('migrate', ['--path' => $paths, '--realpath' => true, '--no-interaction' => true])->assertExitCode(0);
-        config(['services.zeptomail.key' => '', 'services.zeptomail.from' => '', 'services.meta_whatsapp.enabled' => false]);
+        config(['services.zeptomail.key' => '', 'services.zeptomail.from' => '']);
         Http::preventStrayRequests();
     }
 
-    public function test_alerts_and_purchase_orders_use_cpaas_even_when_meta_is_enabled(): void
+    public function test_alerts_and_purchase_orders_use_cpaas_while_meta_is_off(): void
     {
         $this->enableCpaas();
-        config(['services.meta_whatsapp.enabled' => true]);
         Http::fake([self::ENDPOINT => Http::response(['status' => 'success', 'data' => ['message_id' => 'm1']])]);
 
         $whatsapp = app(ZohoWhatsApp::class);
@@ -123,7 +122,7 @@ class ZohoCpaasWhatsAppTest extends TestCase
         $this->post(route('admin.settings.cpaas'), ['cpaas_enabled' => '1', 'cpaas_api_key' => 'secret-key-1234', 'cpaas_from_number' => '08010000000'])->assertSessionHasNoErrors();
         $this->post(route('admin.settings.cpaas'), ['cpaas_enabled' => '1', 'cpaas_api_key' => ''])->assertSessionHasNoErrors();
         $this->assertSame('secret-key-1234', PlatformSetting::zohoCpaas()['api_key']);
-        $this->get(route('admin.settings'))->assertOk()->assertSee('WhatsApp (Zoho CPaaS)')->assertDontSee('secret-key-1234');
+        $this->get(route('admin.settings'))->assertOk()->assertSee('WhatsApp (Zoho CPaaS')->assertDontSee('secret-key-1234');
 
         Http::fake([self::ENDPOINT => Http::response(['status' => 'success'])]);
         $this->post(route('admin.settings.cpaas.test'), ['cpaas_test_phone' => '08030000000'])->assertSessionHasNoErrors()->assertSessionHas('status');

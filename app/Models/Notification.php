@@ -26,6 +26,10 @@ class Notification extends Model
             if (! $model->getKey()) {
                 $model->{$model->getKeyName()} = (string) str()->ulid();
             }
+            // News about an order belongs to the order's branch, so other branches do not see it.
+            if (! array_key_exists('branchId', $model->getAttributes()) && $model->entityId) {
+                $model->branchId = Order::query()->whereKey($model->entityId)->where('tenantId', $model->tenantId)->value('branchId');
+            }
         });
     }
 

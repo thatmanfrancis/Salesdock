@@ -6,14 +6,14 @@
     <div class="page">
         <div class="page-tools wrap">
             <span class="plan-pill @if ($full) full @endif">{{ $used }} / {{ $limit }} products</span>
-            @foreach (['add' => 'Add', 'bulk' => 'Bulk', 'csv' => 'Import CSV', 'catalogue' => 'Catalogue'] as $key => $label)
+            @foreach (! $canEdit ? [] : ['add' => 'Add', 'bulk' => 'Bulk', 'csv' => 'Import CSV', 'catalogue' => 'Catalogue'] as $key => $label)
                 @if ($full)
                     <span class="tool">{{ $label }}</span>
                 @else
                     <a class="tool @if ($panel === $key) on @endif" href="{{ request()->fullUrlWithQuery(['panel' => $panel === $key ? null : $key]) }}">{{ $label }}</a>
                 @endif
             @endforeach
-            @if (! $full)
+            @if (! $full && $canEdit)
                 <a class="tool" href="{{ route('products.starter') }}">Starter pack</a>
             @endif
             <x-ui.filter :action="route('products')" :active="$filtered" label="Filter products">
@@ -24,6 +24,10 @@
                 <x-ui.select name="category" label="Category" :value="$category" :options="['' => 'All categories'] + $categories->mapWithKeys(fn ($name) => [$name => $name])->all()" />
             </x-ui.filter>
         </div>
+
+        @if (! $canEdit)
+            <p class="note">The owner sets products and prices for every branch. You can change the stock of your own branch.</p>
+        @endif
 
         @if ($panel === 'add' && ! $full)
             <section class="card">
@@ -200,8 +204,9 @@
                 <tbody>
                     @forelse ($products as $product)
                         @php
-                            $tone = (int) $product->currentStock <= 0 ? 'out' : ((int) $product->currentStock <= (int) $product->minThreshold ? 'low' : 'ok');
-                            $stock = $tone === 'out' ? 'Out of stock' : ($tone === 'low' ? 'Low · '.$product->currentStock : $product->currentStock);
+                            $level = $branchQty !== null ? (int) ($branchQty[$product->id] ?? 0) : (int) $product->currentStock;
+                            $tone = $level <= 0 ? 'out' : ($level <= (int) $product->minThreshold ? 'low' : 'ok');
+                            $stock = $tone === 'out' ? 'Out of stock' : ($tone === 'low' ? 'Low · '.$level : $level);
                         @endphp
                         <tr>
                             <td>

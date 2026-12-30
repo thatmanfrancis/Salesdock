@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Merchant;
 use App\Models\Order;
 use App\Models\Transaction;
 use App\Services\PosPayments;
+use App\Support\BranchAccess;
 use App\Support\Permissions;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
@@ -71,6 +72,7 @@ class PosPaymentController extends MerchantController
     private function guard(Order $order): void
     {
         abort_unless($order->tenantId === $this->tenantId() && $order->channel === 'POS' && $order->paymentVerificationRequired, 404);
+        abort_unless(BranchAccess::seesOrder($this->user(), $order), 404);
         $user = $this->user()->loadMissing('role');
         $permissions = Permissions::normalize($user->role?->permissions ?? []);
         if (($user->role?->role ?? 'CASHIER') === 'CASHIER') {

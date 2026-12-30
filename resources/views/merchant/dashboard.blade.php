@@ -35,6 +35,13 @@
             </div>
         @endif
 
+        @if (! empty($branchCards))
+            <section class="card">
+                <h2>Your branches today</h2>
+                @include('merchant.partials.branch-cards', ['cards' => $branchCards])
+            </section>
+        @endif
+
         <section class="card">
             <h2>Sales · {{ $periodLabel }}</h2>
             <div class="day-chart">

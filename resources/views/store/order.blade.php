@@ -38,7 +38,7 @@
     };
     $deliveryStopped = in_array($delivery?->status, ['NEEDS_ATTENTION', 'RETURNED', 'CANCELLED'], true);
     $deliveryMessage = ! $delivery || $delivery->status === 'NOT_BOOKED'
-        ? ($isPending ? 'The shop will arrange delivery once your payment is confirmed.' : 'The shop is getting your order ready for Fez.')
+        ? ($isPending ? 'The shop will arrange delivery once your payment is confirmed.' : 'The shop is getting your order ready for delivery.')
         : $delivery->customerStatus();
     $shopWhatsApp = \App\Support\PhoneNumber::waMe($tenant->phone);
 @endphp
@@ -99,7 +99,7 @@
                         <p>{{ $deliveryMessage }}</p>
                         <p class="sf-note">{{ $order->customerAddress }}</p>
                         @if ($delivery?->providerOrderNo)
-                            <p class="sf-note">Fez order number: <strong>{{ $delivery->providerOrderNo }}</strong></p>
+                            <p class="sf-note">Tracking number: <strong>{{ $delivery->providerOrderNo }}</strong></p>
                         @endif
                         @if ($delivery?->proofOfDelivery)
                             <p class="sf-note">Proof of delivery: {{ $delivery->proofOfDelivery }}</p>

@@ -29,7 +29,7 @@
                             </a>
                             <div class="sf-cart-meta">
                                 <a href="{{ route('store.product', [$tenant->slug, $product]) }}">{{ $product->name }}</a>
-                                <span>{{ Naira::format($product->price) }} each</span>
+                                <span>{{ Naira::format($line['unitPrice']) }} each @if ($line['regularPrice'] > $line['unitPrice'])<s>{{ Naira::format($line['regularPrice']) }}</s>@endif</span>
                                 @if ($line['qty'] > $available)
                                     <span class="sf-stock out">{{ $available > 0 ? 'Only '.$available.' left. Please lower the quantity.' : 'Sold out. Please remove it.' }}</span>
                                 @endif

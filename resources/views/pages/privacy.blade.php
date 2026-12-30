@@ -65,6 +65,7 @@
         <ul>
             <li><strong>Payments:</strong> the provider identified at checkout, currently Flutterwave or Paystack, to process card authorisations, subscription renewals and storefront payments. We share transaction references, amounts and relevant payer details with that provider.</li>
             <li><strong>Email:</strong> Zoho ZeptoMail, to deliver account, billing and supplier emails.</li>
+            <li><strong>WhatsApp messages:</strong> Meta, to deliver verification codes to people who choose WhatsApp at sign-up, order updates to store customers who tick the WhatsApp box at checkout, and low-stock alerts and purchase orders when WhatsApp sending is switched on. Meta receives the phone number and the content of the message.</li>
             <li><strong>Live chat:</strong> tawk.to, if you use the chat window on our website.</li>
             <li><strong>Security and bot protection:</strong> Cloudflare, which serves our website and runs the Turnstile check on sign-in, sign-up, password reset and checkout forms. It processes your IP address and basic browser signals to tell people from automated attacks.</li>
             <li><strong>Usage analytics:</strong> Google Analytics, on our website, sign-in and sign-up pages, shop dashboards and the online stores our merchants run. Google receives the addresses and titles of the pages visited, browser and device details, approximate location and cookie identifiers.</li>

@@ -6,13 +6,15 @@
     @php $editing = old('form') === 'edit' && $errors->any(); @endphp
     <div class="page">
         <div class="page-tools">
-            <button type="button" data-promo-open>New promotion</button>
+            @if ($canEdit)
+                <button type="button" data-promo-open>New promotion</button>
+            @endif
             <x-ui.filter :action="route('promotions')" :active="$filtered" label="Filter promotions">
                 <div class="ui-field">
                     <span>Search</span>
                     <input type="search" name="q" value="{{ $q }}" placeholder="Promotion or product">
                 </div>
-                <x-ui.select name="status" label="Status" :value="$status" :options="['' => 'All', 'active' => 'Active', 'inactive' => 'Inactive']" />
+                <x-ui.select name="status" label="Status" :value="$status" :options="['' => 'All', 'active' => 'On', 'inactive' => 'Off']" />
             </x-ui.filter>
         </div>
 
@@ -23,7 +25,7 @@
                         <th>Name</th>
                         <th>Type</th>
                         <th class="num">Value</th>
-                        <th>Product</th>
+                        <th>Products</th>
                         <th>Period</th>
                         <th>Status</th>
                         <th></th>
@@ -41,29 +43,40 @@
                             <td>{{ $promo->discountType === 'PERCENTAGE' ? 'Percentage' : 'Fixed amount' }}</td>
                             <td class="num">{{ $value }}</td>
                             <td>
-                                @if ($names[$promo->productId] ?? null)
-                                    <span class="promo-pill">{{ $names[$promo->productId] }}</span>
+                                @if ($promo->coversAllProducts)
+                                    Every product
+                                @elseif ($promo->products->isEmpty())
+                                    None
                                 @else
-                                    Store-wide
+                                    <span class="promo-pill" title="{{ $promo->products->pluck('name')->implode(', ') }}">{{ $promo->products->first()->name }}</span>
+                                    @if ($promo->products->count() > 1)
+                                        +{{ $promo->products->count() - 1 }} more
+                                    @endif
                                 @endif
                             </td>
-                            <td>{{ $promo->startDatetime?->format('d M Y') }} → {{ $promo->endDatetime?->format('d M Y') }}</td>
+                            <td>{{ $promo->startDatetime->timezone('Africa/Lagos')->format('d M Y') }} → {{ $promo->endDatetime->timezone('Africa/Lagos')->format('d M Y') }}</td>
                             <td>
+                                @unless ($canEdit)
+                                    <span class="badge {{ $promo->status() === 'Active' ? 'active' : 'cancelled' }}">{{ $promo->status() }}</span>
+                                @else
                                 <form class="promo-toggle" method="post" action="{{ route('promotions.toggle', $promo) }}" data-busy>
                                     @csrf
-                                    <button type="submit" class="status @if ($promo->isActive) on @endif" data-loading="Updating…"><span data-label>{{ $promo->isActive ? 'Active' : 'Inactive' }}</span></button>
+                                    <button type="submit" class="status @if ($promo->status() === 'Active') on @endif" title="{{ $promo->isActive ? 'Turn off' : 'Turn on' }}" data-loading="Updating…"><span data-label>{{ $promo->status() }}</span></button>
                                 </form>
+                                @endunless
                             </td>
                             <td>
+                                @if ($canEdit)
                                 <div class="more">
                                     <button type="button" data-more aria-label="Actions for {{ $promo->name }}" aria-expanded="false">
                                         <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
                                     </button>
                                     <div class="more-menu" hidden>
-                                        <button type="button" data-edit data-url="{{ route('promotions.update', $promo) }}" data-id="{{ $promo->id }}" data-name="{{ $promo->name }}" data-type="{{ $promo->discountType }}" data-value="{{ $pretty }}" data-product="{{ $promo->productId }}" data-product-name="{{ $names[$promo->productId] ?? '' }}" data-start="{{ $promo->startDatetime?->format('Y-m-d') }}" data-end="{{ $promo->endDatetime?->format('Y-m-d') }}">Edit</button>
+                                        <button type="button" data-edit data-url="{{ route('promotions.update', $promo) }}" data-id="{{ $promo->id }}" data-name="{{ $promo->name }}" data-type="{{ $promo->discountType }}" data-value="{{ $pretty }}" data-coverage="{{ $promo->coversAllProducts ? 'ALL' : 'PRODUCTS' }}" data-products="{{ $promo->products->map->only(['id', 'name'])->toJson() }}" data-start="{{ $promo->startDatetime->timezone('Africa/Lagos')->format('Y-m-d') }}" data-end="{{ $promo->endDatetime->timezone('Africa/Lagos')->format('Y-m-d') }}">Edit</button>
                                         <button type="button" class="danger" data-remove data-url="{{ route('promotions.destroy', $promo) }}" data-name="{{ $promo->name }}">Delete</button>
                                     </div>
                                 </div>
+                                @endif
                             </td>
                         </tr>
                     @empty
@@ -159,16 +172,36 @@
         const bindPicker = (form) => {
             const search = form.querySelector('[data-product-search]');
             const hits = form.querySelector('[data-product-hits]');
-            const chip = form.querySelector('[data-product-chip]');
-            const hidden = form.querySelector('[name="productId"]');
-            const choose = (product) => {
-                hidden.value = product ? product.id : '';
-                chip.hidden = !product;
-                search.hidden = !!product;
-                hits.hidden = true;
+            const pick = form.querySelector('[data-product-pick]');
+            const chips = form.querySelector('[data-product-chips]');
+            const coverage = form.querySelector('[name="coverage"]');
+            const type = form.querySelector('[name="discountType"]');
+            const add = (product) => {
                 search.value = '';
-                if (product) chip.querySelector('[data-product-name]').textContent = product.name;
+                hits.hidden = true;
+                if (Array.from(chips.querySelectorAll('input')).some((input) => input.value === product.id)) return;
+                const chip = document.createElement('span');
+                chip.className = 'product-chip';
+                const name = document.createElement('span');
+                name.textContent = product.name;
+                const input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = 'productIds[]';
+                input.value = product.id;
+                const clear = document.createElement('button');
+                clear.type = 'button';
+                clear.textContent = '✕';
+                clear.setAttribute('aria-label', 'Remove ' + product.name);
+                clear.addEventListener('click', () => chip.remove());
+                chip.append(name, input, clear);
+                chips.append(chip);
             };
+            const choose = (products) => {
+                chips.replaceChildren();
+                products.forEach(add);
+            };
+            choose(catalog.filter((product) => JSON.parse(chips.dataset.picked).includes(product.id)));
+            coverage.addEventListener('change', () => { pick.hidden = coverage.value === 'ALL'; });
             search.addEventListener('input', () => {
                 const q = search.value.trim().toLowerCase();
                 hits.replaceChildren();
@@ -190,16 +223,16 @@
                     sku.className = 'ref';
                     sku.textContent = product.sku || '';
                     button.append(name, sku);
-                    button.addEventListener('click', () => choose(product));
+                    button.addEventListener('click', () => { add(product); search.focus(); });
                     item.append(button);
                     hits.append(item);
                 });
                 hits.hidden = false;
             });
-            chip.querySelector('[data-product-clear]').addEventListener('click', () => choose(null));
-            form.querySelector('[name="discountType"]').addEventListener('change', () => {
+            type.addEventListener('change', () => {
+                form.querySelector('[data-fixed-hint]').hidden = type.value !== 'FIXED';
                 const value = form.querySelector('[name="discountValue"]');
-                value.placeholder = form.querySelector('[name="discountType"]').value === 'FIXED' ? '0.00' : '10';
+                value.placeholder = type.value === 'FIXED' ? '0.00' : '10';
             });
             return choose;
         };
@@ -248,7 +281,10 @@
                 type.dispatchEvent(new Event('change', { bubbles: true }));
                 setDate(editForm, 'startDate', button.dataset.start);
                 setDate(editForm, 'endDate', button.dataset.end);
-                chooseEdit(button.dataset.product ? { id: button.dataset.product, name: button.dataset.productName } : null);
+                const coverage = editForm.querySelector('[name="coverage"]');
+                coverage.value = button.dataset.coverage;
+                coverage.dispatchEvent(new Event('change', { bubbles: true }));
+                chooseEdit(JSON.parse(button.dataset.products));
                 edit.open();
             });
         });

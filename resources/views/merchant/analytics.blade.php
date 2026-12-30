@@ -51,7 +51,7 @@
             </x-ui.filter>
         </div>
 
-        @if ($branchLabel)
+        @if ($branchLabel && ! $oneBranch)
             <p class="note branch-scope">
                 Showing <strong>{{ $branchLabel }}</strong> only.
                 <a href="{{ route('analytics', array_diff_key(request()->query(), ['branch' => true])) }}">See all branches</a>
@@ -142,6 +142,7 @@
             </section>
         </div>
 
+        @unless ($oneBranch)
         <section class="card">
             <h2>Branch performance</h2>
             @if ($branches === [])
@@ -165,6 +166,7 @@
                 </div>
             @endif
         </section>
+        @endunless
 
         <section class="card orders staff-performance">
             <div class="band-head">

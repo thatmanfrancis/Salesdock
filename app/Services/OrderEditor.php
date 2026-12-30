@@ -38,6 +38,7 @@ class OrderEditor
         private BranchInventory $stock,
         private DeliveryBooking $booking,
         private SaleRecorder $sales,
+        private PromotionPricing $promotions,
         private OnlineReservations $reservations,
     ) {}
 
@@ -90,6 +91,10 @@ class OrderEditor
                     'name' => $new['customerName'], 'email' => $new['customerEmail'], 'phone' => $new['customerPhone'],
                     'address' => $new['customerAddress'], 'state' => $new['deliveryState'],
                 ])])->save();
+            }
+            if ($order->whatsAppUpdates && in_array('customerPhone', $changed, true)) {
+                // The customer agreed to WhatsApp messages on the number they typed, not on this one.
+                $order->whatsAppUpdates = false;
             }
             $order->forceFill($new)->save();
             if (in_array('customerName', $changed, true)) {
@@ -144,8 +149,9 @@ class OrderEditor
                     throw ValidationException::withMessages(['productId' => 'Choose a product from this shop.']);
                 }
                 $item = new OrderItem;
-                $item->forceFill(['orderId' => $order->id, 'productId' => $product->id, 'originalPrice' => $product->price, 'discountAmount' => 0, 'createdAt' => now()]);
-                $this->price($item, $added['quantity'], (float) $product->price)->save();
+                $selling = $this->promotions->price($product);
+                $item->forceFill(['orderId' => $order->id, 'productId' => $product->id, 'unitPrice' => $selling['price'], 'originalPrice' => $selling['regular'], 'isPriceOverridden' => false, 'overrideReason' => $selling['promotion'], 'createdAt' => now()]);
+                $this->price($item, $added['quantity'], $selling['price'])->save();
             }
 
             $items = OrderItem::query()->where('orderId', $order->id)->orderBy('id')->get();
@@ -296,11 +302,16 @@ class OrderEditor
 
     private function price(OrderItem $item, int $quantity, float $unitPrice): OrderItem
     {
+        // A promotion's price stays the promotion's until someone types a different one.
+        $promotion = ! $item->isPriceOverridden && abs($unitPrice - (float) $item->unitPrice) < 0.005 ? $item->overrideReason : null;
+
         return $item->forceFill([
             'quantity' => $quantity,
             'unitPrice' => $unitPrice,
             'lineTotal' => round($unitPrice * $quantity, 2),
-            'isPriceOverridden' => abs($unitPrice - (float) ($item->originalPrice ?? $unitPrice)) > 0.009,
+            'isPriceOverridden' => $promotion === null && abs($unitPrice - (float) ($item->originalPrice ?? $unitPrice)) > 0.009,
+            'overrideReason' => $promotion,
+            'discountAmount' => $promotion === null ? 0 : round(((float) $item->originalPrice - $unitPrice) * $quantity, 2),
         ]);
     }
 

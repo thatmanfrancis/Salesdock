@@ -23,7 +23,9 @@
             </x-ui.filter>
         </div>
 
-        @if ($branch !== '')
+        @if ($viewing)
+            <p class="note branch-scope">Showing stock at <strong>{{ $viewingName }}</strong>.</p>
+        @elseif ($branch !== '')
             <p class="note branch-scope">Showing stock at <strong>{{ $branchOptions[$branch] ?? 'this branch' }}</strong>. Hover a count to see the total across all branches.</p>
         @endif
 
@@ -53,7 +55,7 @@
                             <td>{{ $product->name }}</td>
                             <td><span class="ref">{{ $product->sku }}</span></td>
                             <td>{{ $product->category ?: '—' }}</td>
-                            <td class="num stock {{ $tone }}" @if ($branchQty !== null) title="{{ $product->currentStock }} across all branches" @endif>{{ $tone === 'out' ? 'Out' : $level }}</td>
+                            <td class="num stock {{ $tone }}" @if ($branchQty !== null && ! $onlyHere) title="{{ $product->currentStock }} across all branches" @endif>{{ $tone === 'out' ? 'Out' : $level }}</td>
                             <td class="num">{{ $product->reservedQty }}</td>
                             <td class="num">{{ $product->minThreshold }}</td>
                             @if ($seesCosts)

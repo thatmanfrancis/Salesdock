@@ -6,7 +6,7 @@
 @section('content')
     @php
         $inCart = (int) ($cartItems[$product->id] ?? 0);
-        $wasPrice = $product->isDiscounted && (float) $product->originalPrice > (float) $product->price ? (float) $product->originalPrice : null;
+        $wasPrice = $selling['promotion'] ? $selling['regular'] : null;
     @endphp
 
     <a class="sf-back" href="{{ route('store.show', $tenant->slug) }}">← All products</a>
@@ -21,7 +21,7 @@
             @endif
             <h1>{{ $product->name }}</h1>
             <p class="sf-price">
-                <strong>{{ Naira::format($product->price) }}</strong>
+                <strong>{{ Naira::format($selling['price']) }}</strong>
                 @if ($wasPrice)
                     <s>{{ Naira::format($wasPrice) }}</s>
                 @endif

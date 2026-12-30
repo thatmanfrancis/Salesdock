@@ -29,16 +29,20 @@ class OnlineReservations
 
     public function __construct(private PaymentManager $payments, private BillingService $billing, private SaleRecorder $sales) {}
 
-    /** Remember each payment page opened for an order, so its payment can be looked up later. */
-    public function rememberAttempt(Order $order, string $gateway, string $reference): void
+    /**
+     * Remember each payment page opened for an order, so its payment can be looked up later.
+     *
+     * @param  array{deliveryFee?: float, recovery?: float}  $kept  What SalesDock keeps from the payment besides its service charge.
+     */
+    public function rememberAttempt(Order $order, string $gateway, string $reference, array $kept = []): void
     {
-        DB::transaction(function () use ($order, $gateway, $reference): void {
+        DB::transaction(function () use ($order, $gateway, $reference, $kept): void {
             $transaction = Transaction::query()->where('orderId', $order->id)->lockForUpdate()->first();
             if (! $transaction) {
                 return;
             }
             $metadata = $transaction->metadata ?? [];
-            $metadata['onlineAttempts'][] = ['gateway' => $gateway, 'reference' => $reference, 'at' => now()->toIso8601String()];
+            $metadata['onlineAttempts'][] = ['gateway' => $gateway, 'reference' => $reference, 'at' => now()->toIso8601String()] + array_filter($kept);
             $transaction->forceFill(['metadata' => $metadata])->save();
         });
     }
@@ -119,6 +123,9 @@ class OnlineReservations
             foreach ($this->quantities($order) as $productId => $quantity) {
                 $product = Product::query()->where('tenantId', $order->tenantId)->lockForUpdate()->find($productId);
                 $free = $product ? (int) $product->currentStock - (int) $product->reservedQty : 0;
+                if ($product && $order->branchId) {
+                    $free = min($free, app(BranchInventory::class)->availableQuantitiesAt($order->tenantId, $order->branchId, [$product->id])[$product->id]);
+                }
                 if ($free < $quantity) {
                     throw ValidationException::withMessages(['order' => ($product->name ?? 'A product').' no longer has enough stock for this order. Restock it first, or refund the customer.']);
                 }

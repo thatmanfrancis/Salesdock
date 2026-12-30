@@ -53,6 +53,19 @@
             </div>
         @endif
 
+        @if ($onlineBranches !== [])
+            <h2>Branch for online orders</h2>
+            <label class="sfs-field">
+                <span>Which branch packs online orders?</span>
+                <select name="branchId">
+                    @foreach ($onlineBranches as $branchKey => $branchTitle)
+                        <option value="{{ $branchKey }}" @selected(old('branchId', $onlineBranch) === $branchKey)>{{ $branchTitle }}</option>
+                    @endforeach
+                </select>
+            </label>
+            <p class="hint">Your online store shows and sells only this branch's stock.</p>
+        @endif
+
         <h2>Look</h2>
         <div class="settings-grid">
             <label class="sfs-field">

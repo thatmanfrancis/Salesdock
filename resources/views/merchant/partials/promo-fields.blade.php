@@ -1,8 +1,8 @@
 @php
     $picked = old('form') === $form;
     $type = $picked ? old('discountType', 'PERCENTAGE') : 'PERCENTAGE';
-    $productId = $picked ? (string) old('productId', '') : '';
-    $match = $productId !== '' ? $catalog->firstWhere('id', $productId) : null;
+    $coverage = $picked ? old('coverage', 'PRODUCTS') : 'PRODUCTS';
+    $productIds = $picked ? array_filter((array) old('productIds', []), 'is_string') : [];
     $start = $picked ? (string) old('startDate', '') : '';
     $end = $picked ? (string) old('endDate', '') : '';
 @endphp
@@ -16,14 +16,12 @@
     <span>Value <span class="req">*</span></span>
     <input type="number" name="discountValue" min="0.01" step="0.01" value="{{ $picked ? old('discountValue') : '' }}" placeholder="{{ $type === 'FIXED' ? '0.00' : '10' }}" required data-field="value">
 </label>
-<div class="wide product-pick" data-product-pick>
-    <input type="hidden" name="productId" value="{{ $productId }}">
-    <span>Product</span>
-    <div class="product-chip" data-product-chip @if (! $match) hidden @endif>
-        <span data-product-name>{{ $match->name ?? '' }}</span>
-        <button type="button" data-product-clear aria-label="Clear product">✕</button>
-    </div>
-    <input type="search" data-product-search placeholder="Search product name or SKU" @if ($match) hidden @endif>
+<p class="wide hint" data-fixed-hint @if ($type !== 'FIXED') hidden @endif>The amount comes off each unit sold. Products that cost the same or less keep their normal price.</p>
+<x-ui.select name="coverage" label="Applies to" :required="true" :value="$coverage" :options="['PRODUCTS' => 'Chosen products', 'ALL' => 'Every product in the shop']" />
+<div class="wide product-pick" data-product-pick @if ($coverage === 'ALL') hidden @endif>
+    <span>Products <span class="req">*</span></span>
+    <div class="product-chips" data-product-chips data-picked="{{ json_encode(array_values($productIds)) }}"></div>
+    <input type="search" data-product-search placeholder="Search product name or SKU to add it" aria-label="Search products to add" autocomplete="off">
     <ul class="product-hits" data-product-hits hidden></ul>
 </div>
 <div class="wide ui-filter-dates">

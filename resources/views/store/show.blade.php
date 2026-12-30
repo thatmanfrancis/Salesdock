@@ -43,7 +43,8 @@
             @php
                 $available = max(0, (int) $product->currentStock - (int) $product->reservedQty);
                 $inCart = (int) ($cartItems[$product->id] ?? 0);
-                $wasPrice = $product->isDiscounted && (float) $product->originalPrice > (float) $product->price ? (float) $product->originalPrice : null;
+                $selling = $prices[$product->id];
+                $wasPrice = $selling['promotion'] ? $selling['regular'] : null;
             @endphp
             <article class="sf-card {{ $available < 1 ? 'is-out' : '' }}">
                 <a class="sf-card-media" href="{{ route('store.product', [$tenant->slug, $product]) }}" tabindex="-1" aria-hidden="true">
@@ -51,13 +52,13 @@
                     @if ($available < 1)
                         <span class="sf-badge out">Sold out</span>
                     @elseif ($wasPrice)
-                        <span class="sf-badge">{{ max(1, (int) round((1 - $product->price / $wasPrice) * 100)) }}% off</span>
+                        <span class="sf-badge">{{ max(1, (int) round((1 - $selling['price'] / $wasPrice) * 100)) }}% off</span>
                     @endif
                 </a>
                 <div class="sf-card-body">
                     <a href="{{ route('store.product', [$tenant->slug, $product]) }}" title="{{ $product->name }}">{{ $product->name }}</a>
                     <p class="sf-card-price">
-                        <strong>{{ Naira::format($product->price) }}</strong>
+                        <strong>{{ Naira::format($selling['price']) }}</strong>
                         @if ($wasPrice)
                             <s>{{ Naira::format($wasPrice) }}</s>
                         @endif

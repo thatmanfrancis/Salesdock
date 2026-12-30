@@ -15,7 +15,9 @@
                     <input type="search" name="q" value="{{ $q }}" placeholder="Name, email, or phone">
                 </div>
                 <x-ui.select name="role" label="Role" :value="$roleId" :options="['' => 'All roles'] + $roles->all()" />
+                @unless ($viewing)
                 <x-ui.select name="branch" label="Branch" :value="$branchId" :options="['' => 'All branches', 'none' => 'Unassigned'] + $branches->all()" />
+                @endunless
                 <x-ui.select name="status" label="Status" :value="$status" :options="['' => 'All', 'active' => 'Active', 'inactive' => 'Inactive']" />
             </x-ui.filter>
         </div>
@@ -94,7 +96,7 @@
                         <input name="phone" value="{{ $creating ? old('phone') : '' }}" placeholder="0803 000 0000">
                     </label>
                     <x-ui.select name="roleId" label="Role" :required="true" :value="$creating ? old('roleId', '') : ''" :options="$assignable->all()" />
-                    <x-ui.select name="branchId" label="Branch" :required="true" :value="$creating ? old('branchId', '') : ''" :options="$branches->all()" />
+                    <x-ui.select name="branchId" label="Branch" :required="true" :value="$creating ? old('branchId', '') : ($viewing ?? '')" :options="$branches->all()" />
                 </div>
                 <div class="ui-modal-actions">
                     <button type="button" data-close>Cancel</button>

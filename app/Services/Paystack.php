@@ -195,6 +195,10 @@ class Paystack implements PaymentGateway
                 }
                 $payload['transaction_charge'] = $fee;
             }
+            // Paystack charges the main account unless told otherwise. On Flutterwave the shop's side already carries the fee.
+            if ($payment['shopPaysGatewayFee'] ?? false) {
+                $payload['bearer'] = 'subaccount';
+            }
         }
 
         $body = $this->request('post', '/transaction/initialize', $payload);

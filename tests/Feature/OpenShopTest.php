@@ -88,6 +88,22 @@ class OpenShopTest extends TestCase
         $this->assertSame(14, $product->fresh()->currentStock);
     }
 
+    public function test_a_tab_left_open_on_one_shop_cannot_save_into_the_next(): void
+    {
+        [$first] = $this->shop();
+        [$second, $product] = $this->shop();
+        $this->open($first);
+        preg_match('/[A-Za-z0-9]+\|[A-Za-z0-9]*\|\d+\|[a-f0-9]{64}/', $this->get('/products')->assertOk()->getContent(), $old);
+        $this->assertStringStartsWith($first->tenantId.'|', $old[0]);
+        $this->open($second);
+
+        $this->post(route('products.stock', $product), ['workspace' => $old[0], 'type' => 'ADJUSTMENT_IN', 'quantity' => 4])
+            ->assertSessionHasErrors(['shop' => 'Nothing was saved. That page was opened for a different shop. Open it again from here first.']);
+        $this->post(route('customers.store'), ['workspace' => $old[0], 'name' => 'Wrong shop', 'phone' => '0803'])->assertSessionHasErrors('shop');
+        $this->assertSame(10, $product->fresh()->currentStock);
+        $this->assertFalse(Customer::query()->where('name', 'Wrong shop')->exists());
+    }
+
     public function test_admin_can_edit_customers_products_branches_and_roles(): void
     {
         [$owner, $product] = $this->shop();

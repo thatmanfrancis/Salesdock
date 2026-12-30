@@ -17,7 +17,7 @@ class OrderTotals
             'Items' => (float) $order->totalAmount,
             'Discount' => -(float) $order->discountAmount,
             'VAT' => self::vatAdded($order) ? (float) $order->taxAmount : 0.0,
-            'Fez delivery' => (float) ($order->deliveryFee ?? 0),
+            'Doorstep delivery' => (float) ($order->deliveryFee ?? 0),
             'Card service charge' => (float) ($order->serviceCharge ?? 0),
         ], fn (float $amount): bool => abs($amount) > 0);
     }

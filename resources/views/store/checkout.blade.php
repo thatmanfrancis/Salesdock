@@ -7,6 +7,10 @@
 @php
     $method = old('method', $takesCard ? 'CARD' : 'TRANSFER');
     $deliveryMethod = $deliveryAccount ? old('deliveryMethod', 'PICKUP') : 'PICKUP';
+    $onlineOnly = $deliveryAccount && $deliveryPaidOnline;
+    if ($onlineOnly && $deliveryMethod === 'FEZ') {
+        $method = 'CARD';
+    }
     $itemsTotal = $totals['subtotal'] + ($totals['vatIncluded'] ? 0 : $totals['vat']);
     $total = $itemsTotal + ($method === 'CARD' ? $totals['serviceCharge'] : 0);
     $itemCount = $lines->sum('qty');
@@ -20,6 +24,7 @@
 
     <form method="post" action="{{ route('store.checkout.store', $tenant->slug) }}" class="sf-split sf-form" id="checkout-form">
         @csrf
+        <input type="hidden" name="shownSubtotal" value="{{ $totals['subtotal'] }}">
         <div class="sf-stack">
             <fieldset class="sf-panel">
                 <legend>Your details</legend>
@@ -37,6 +42,12 @@
                         <input type="email" name="customerEmail" value="{{ old('customerEmail') }}" required autocomplete="email" placeholder="you@example.com">
                     </label>
                 </div>
+                @if ($offersWhatsApp)
+                    <label class="sf-option">
+                        <input type="checkbox" name="whatsAppUpdates" value="1" @checked(old('whatsAppUpdates'))>
+                        <span><strong>Also send updates about this order on WhatsApp</strong><small>We'll use the phone number above. You'll still get emails.</small></span>
+                    </label>
+                @endif
             </fieldset>
 
             <fieldset class="sf-panel">
@@ -50,14 +61,14 @@
                     @if ($deliveryAccount)
                         <label class="sf-option">
                             <input type="radio" name="deliveryMethod" value="FEZ" @checked($deliveryMethod === 'FEZ')>
-                            <span><strong>Deliver to me</strong><small>By Fez Delivery, anywhere in Nigeria</small></span>
+                            <span><strong>Doorstep delivery</strong><small>Brought to your address, anywhere in Nigeria</small></span>
                             <em id="delivery-option-price">Priced by state</em>
                         </label>
                     @endif
                 </div>
 
                 @if ($deliveryAccount)
-                    <div id="fez-fields" class="sf-stack" @if ($deliveryMethod !== 'FEZ') hidden @endif>
+                    <div id="delivery-fields" class="sf-stack" @if ($deliveryMethod !== 'FEZ') hidden @endif>
                         <label class="sf-field">
                             <span>State</span>
                             <select name="deliveryState" id="delivery-state" autocomplete="address-level1" @required($deliveryMethod === 'FEZ')>
@@ -97,12 +108,15 @@
                         </label>
                     @endif
                     @if ($takesTransfer)
-                        <label class="sf-option">
+                        <label class="sf-option" id="transfer-option" @if ($onlineOnly && $deliveryMethod === 'FEZ') hidden @endif>
                             <input type="radio" name="method" value="TRANSFER" @checked($method === 'TRANSFER')>
                             <span><strong>Bank transfer</strong><small>You'll see the shop's account details after you place the order</small></span>
                         </label>
                     @endif
                 </div>
+                @if ($onlineOnly && $takesTransfer)
+                    <p class="sf-note" id="online-only-note" @if ($deliveryMethod !== 'FEZ') hidden @endif>Doorstep delivery is paid online. Choose pickup if you want to pay the shop by bank transfer.</p>
+                @endif
             </fieldset>
         </div>
 
@@ -121,7 +135,7 @@
                 @if (! $totals['vatIncluded'] && $totals['vat'] > 0)
                     <div><dt>VAT</dt><dd>{{ Naira::format($totals['vat']) }}</dd></div>
                 @endif
-                <div id="delivery-fee-row" @if ($deliveryMethod !== 'FEZ') hidden @endif><dt>Fez delivery</dt><dd id="delivery-fee-amount">Choose state</dd></div>
+                <div id="delivery-fee-row" @if ($deliveryMethod !== 'FEZ') hidden @endif><dt>Doorstep delivery</dt><dd id="delivery-fee-amount">Choose state</dd></div>
                 <div id="fee-row" @if ($method !== 'CARD' || $totals['serviceCharge'] <= 0) hidden @endif><dt>Card service charge ({{ rtrim(rtrim(number_format($serviceRate * 100, 2), '0'), '.') }}%)</dt><dd>{{ Naira::format($totals['serviceCharge']) }}</dd></div>
             </dl>
             <p class="sf-total"><span>Total</span> <strong id="summary-total" aria-live="polite">{{ Naira::format($total) }}</strong></p>
@@ -145,12 +159,15 @@
             var problem = document.getElementById('checkout-problem');
             var state = document.getElementById('delivery-state');
             var address = document.getElementById('delivery-address');
-            var fezFields = document.getElementById('fez-fields');
+            var deliveryFields = document.getElementById('delivery-fields');
             var note = document.getElementById('delivery-quote-note');
             var optionPrice = document.getElementById('delivery-option-price');
             var feeRow = document.getElementById('fee-row');
             var deliveryRow = document.getElementById('delivery-fee-row');
             var deliveryAmount = document.getElementById('delivery-fee-amount');
+            var onlineOnly = {{ json_encode((bool) $onlineOnly) }};
+            var transferOption = document.getElementById('transfer-option');
+            var onlineOnlyNote = document.getElementById('online-only-note');
             var deliveryFee = null;
             var quoteError = '';
             var quoteSeq = 0;
@@ -162,24 +179,30 @@
                 return input ? input.value : '';
             }
 
-            function wantsFez() { return chosen('deliveryMethod') === 'FEZ'; }
+            function wantsDelivery() { return chosen('deliveryMethod') === 'FEZ'; }
 
             function update() {
-                var fez = wantsFez();
+                var delivering = wantsDelivery();
+                if (onlineOnly && transferOption) {
+                    transferOption.hidden = delivering;
+                    transferOption.querySelector('input').disabled = delivering;
+                    onlineOnlyNote.hidden = !delivering;
+                    if (delivering) form.querySelector('[name="method"][value="CARD"]').checked = true;
+                }
                 var card = chosen('method') === 'CARD';
-                var amount = fmt(itemsTotal + (card ? serviceCharge : 0) + (fez ? deliveryFee || 0 : 0));
-                var priced = !fez || deliveryFee !== null;
+                var amount = fmt(itemsTotal + (card ? serviceCharge : 0) + (delivering ? deliveryFee || 0 : 0));
+                var priced = !delivering || deliveryFee !== null;
 
                 feeRow.hidden = !card || serviceCharge <= 0;
-                deliveryRow.hidden = !fez;
+                deliveryRow.hidden = !delivering;
                 deliveryAmount.textContent = deliveryFee !== null ? fmt(deliveryFee) : (state && state.value ? (quoteError ? 'Not available' : 'Checking…') : 'Choose state');
                 document.getElementById('summary-total').textContent = priced ? amount : amount + ' + delivery';
                 document.getElementById('btn-amount').textContent = priced ? amount : amount + ' + delivery';
                 if (optionPrice) optionPrice.textContent = deliveryFee !== null ? fmt(deliveryFee) : 'Priced by state';
-                if (fezFields) {
-                    fezFields.hidden = !fez;
-                    state.required = fez;
-                    address.required = fez;
+                if (deliveryFields) {
+                    deliveryFields.hidden = !delivering;
+                    state.required = delivering;
+                    address.required = delivering;
                 }
             }
 
@@ -196,7 +219,7 @@
 
             function refreshQuote() {
                 var seq = ++quoteSeq;
-                if (!wantsFez()) { update(); return; }
+                if (!wantsDelivery()) { update(); return; }
                 if (!state.value) { setQuote(null, 'Choose your state to see the delivery price.'); return; }
                 var name = state.value;
                 setQuote(null, 'Checking the delivery price to ' + name + '…');
@@ -222,7 +245,7 @@
 
             form.addEventListener('submit', function (event) {
                 if (sending) { event.preventDefault(); return; }
-                if (wantsFez() && deliveryFee === null) {
+                if (wantsDelivery() && deliveryFee === null) {
                     event.preventDefault();
                     problem.textContent = quoteError || 'Wait a moment while we get your delivery price.';
                     problem.hidden = false;

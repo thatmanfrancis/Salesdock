@@ -188,6 +188,13 @@
                         <div class="info-row"><span>Status</span><strong>{{ $words($delivery->status) }}</strong></div>
                         <div class="info-row"><span>Fez order no.</span><strong>{{ $delivery->providerOrderNo ?: 'Not booked' }}</strong></div>
                         <div class="info-row"><span>Weight</span><strong>{{ number_format((float) $delivery->weightKg, 2) }} kg</strong></div>
+                        <div class="info-row"><span>Paid by</span><strong>{{ $delivery->paidBySalesDock() ? 'SalesDock' : 'The shop' }}</strong></div>
+                        @unless ($delivery->mayBeBooked())
+                            <p class="hint">Cannot be booked until the payment company confirms the customer's payment. Marking the order as paid does not change this.</p>
+                        @endunless
+                        @if ($delivery->paidBySalesDock() && $delivery->lastError)
+                            <p class="note ended">{{ $delivery->lastError }}</p>
+                        @endif
                     </section>
                 @endif
             </aside>

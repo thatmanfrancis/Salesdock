@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\BranchAccess;
 use Illuminate\Database\Eloquent\Model;
 
 class Branch extends Model
@@ -27,6 +28,13 @@ class Branch extends Model
                 $model->{$model->getKeyName()} = (string) str()->ulid();
             }
         });
+    }
+
+    protected static function boot(): void
+    {
+        parent::boot();
+        static::saved(fn () => BranchAccess::changed());
+        static::deleted(fn () => BranchAccess::changed());
     }
 
     public function users()

@@ -35,7 +35,7 @@
                         <tbody>
                             @forelse ($items as $item)
                                 <tr>
-                                    <td>{{ $names[$item->productId] ?? '—' }}</td>
+                                    <td>{{ $names[$item->productId] ?? '—' }}@if ((float) $item->discountAmount > 0)<br><small class="muted">{{ $item->overrideReason ?: 'Promotion' }}, was {{ $money($item->originalPrice) }}</small>@endif</td>
                                     <td class="num">{{ $item->quantity }}</td>
                                     <td class="num">{{ $money($item->unitPrice) }}</td>
                                     <td class="num">{{ $money($item->lineTotal) }}</td>
@@ -91,7 +91,9 @@
                     </section>
                 @endif
 
-                @if ($delivery)
+                @if ($delivery?->paidBySalesDock())
+                    @include('merchant.partials.shared-delivery')
+                @elseif ($delivery)
                     <section class="card orders">
                         <p class="kicker band">Fez delivery</p>
                         @if ($errors->has('delivery'))

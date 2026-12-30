@@ -2,7 +2,10 @@
 
 namespace App\Models;
 
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 class PlatformSetting extends Model
@@ -133,6 +136,15 @@ class PlatformSetting extends Model
         ];
     }
 
+    /** Whether the active payment provider takes real money. */
+    public static function takesRealPayments(): bool
+    {
+        $payment = static::payment();
+        $key = $payment[$payment['provider']]['secret_key'];
+
+        return $key !== '' && ! str_starts_with($key, 'sk_test_') && ! str_starts_with($key, 'FLWSECK_TEST');
+    }
+
     /**
      * Masked view of payment settings for the admin form (secrets show last 4 only).
      *
@@ -210,6 +222,82 @@ class PlatformSetting extends Model
                 'public_key' => self::keepOrReplace($psIn['public_key'] ?? null, (string) ($currentPs['public_key'] ?? '')),
                 'secret_key' => self::keepOrReplace($psIn['secret_key'] ?? null, (string) ($currentPs['secret_key'] ?? '')),
             ],
+        ]);
+    }
+
+    /**
+     * Meta WhatsApp Cloud API credentials and template names. The access token is encrypted at rest.
+     *
+     * @return array{enabled: bool, phone_number_id: string, access_token: string, language: string, otp_template: string, restock_template: string, purchase_order_template: string, order_placed_template: string, order_paid_template: string}
+     */
+    public static function metaWhatsApp(): array
+    {
+        $saved = static::read('metaWhatsApp');
+        $saved = is_array($saved) ? $saved : [];
+
+        try {
+            $token = filled($saved['access_token'] ?? null) ? Crypt::decryptString((string) $saved['access_token']) : '';
+        } catch (DecryptException) {
+            Log::error('The saved Meta WhatsApp access token cannot be read. Save it again in admin settings.');
+            $token = '';
+        }
+
+        return [
+            'enabled' => (bool) ($saved['enabled'] ?? false),
+            'phone_number_id' => trim((string) ($saved['phone_number_id'] ?? '')),
+            'access_token' => $token,
+            'language' => trim((string) ($saved['language'] ?? '')) ?: 'en_US',
+            'otp_template' => trim((string) ($saved['otp_template'] ?? '')),
+            'restock_template' => trim((string) ($saved['restock_template'] ?? '')),
+            'purchase_order_template' => trim((string) ($saved['purchase_order_template'] ?? '')),
+            'order_placed_template' => trim((string) ($saved['order_placed_template'] ?? '')),
+            'order_paid_template' => trim((string) ($saved['order_paid_template'] ?? '')),
+        ];
+    }
+
+    /**
+     * Values for the admin form. The phone number ID and access token are masked; see the reveal route for the full values.
+     *
+     * @return array<string, bool|string>
+     */
+    public static function metaWhatsAppForm(): array
+    {
+        $settings = static::metaWhatsApp();
+
+        return [
+            'enabled' => $settings['enabled'],
+            'phone_number_id_hint' => self::maskSecret($settings['phone_number_id']),
+            'has_phone_number_id' => $settings['phone_number_id'] !== '',
+            'has_access_token' => $settings['access_token'] !== '',
+            'language' => $settings['language'],
+            'otp_template' => $settings['otp_template'],
+            'restock_template' => $settings['restock_template'],
+            'purchase_order_template' => $settings['purchase_order_template'],
+            'order_placed_template' => $settings['order_placed_template'],
+            'order_paid_template' => $settings['order_paid_template'],
+        ];
+    }
+
+    /**
+     * A blank phone number ID or access token keeps the saved value; a blank template name turns that message off.
+     *
+     * @param  array<string, mixed>  $input
+     */
+    public static function writeMetaWhatsApp(array $input): void
+    {
+        $current = static::metaWhatsApp();
+        $token = self::keepOrReplace($input['access_token'] ?? null, $current['access_token']);
+
+        static::write('metaWhatsApp', [
+            'enabled' => (bool) ($input['enabled'] ?? false),
+            'phone_number_id' => self::keepOrReplace($input['phone_number_id'] ?? null, $current['phone_number_id']),
+            'access_token' => $token !== '' ? Crypt::encryptString($token) : '',
+            'language' => trim((string) ($input['language'] ?? '')) ?: 'en_US',
+            'otp_template' => trim((string) ($input['otp_template'] ?? '')),
+            'restock_template' => trim((string) ($input['restock_template'] ?? '')),
+            'purchase_order_template' => trim((string) ($input['purchase_order_template'] ?? '')),
+            'order_placed_template' => trim((string) ($input['order_placed_template'] ?? '')),
+            'order_paid_template' => trim((string) ($input['order_paid_template'] ?? '')),
         ]);
     }
 
@@ -402,10 +490,10 @@ class PlatformSetting extends Model
     }
 
     /**
-     * Global Fez Delivery controls. Merchants connect their own Fez Business
-     * account and fund Fez directly; SalesDock never collects delivery top-ups.
+     * Global Fez Delivery controls. While "shared" is off, merchants connect and fund their own Fez Business
+     * accounts. While it is on, SalesDock books every new delivery on its own account and keeps the delivery fee.
      *
-     * @return array{enabled: bool, sandbox_base_url: string, production_base_url: string, portal_url: string, support_url: string}
+     * @return array{enabled: bool, shared: bool, recovery_percent: float, sandbox_base_url: string, production_base_url: string, portal_url: string, support_url: string}
      */
     public static function delivery(): array
     {
@@ -414,6 +502,8 @@ class PlatformSetting extends Model
 
         return [
             'enabled' => array_key_exists('enabled', $saved) ? (bool) $saved['enabled'] : (bool) config('services.fez.enabled', true),
+            'shared' => (bool) ($saved['shared'] ?? false),
+            'recovery_percent' => max(0.0, min(50.0, (float) ($saved['recovery_percent'] ?? 0))),
             'sandbox_base_url' => static::fezApiUrl($saved['sandbox_base_url'] ?? null, (string) config('services.fez.sandbox_base_url'), 'https://apisandbox.fezdelivery.co/v1'),
             'production_base_url' => static::fezApiUrl($saved['production_base_url'] ?? null, (string) config('services.fez.production_base_url'), 'https://api.fezdelivery.co/v1'),
             'portal_url' => trim((string) ($saved['portal_url'] ?? config('services.fez.portal_url', ''))),
@@ -450,6 +540,8 @@ class PlatformSetting extends Model
         $current = static::delivery();
         static::write('delivery', [
             'enabled' => (bool) ($input['enabled'] ?? $current['enabled']),
+            'shared' => (bool) ($input['shared'] ?? $current['shared']),
+            'recovery_percent' => (float) ($input['recovery_percent'] ?? $current['recovery_percent']),
             'sandbox_base_url' => rtrim(trim((string) ($input['sandbox_base_url'] ?? $current['sandbox_base_url'])), '/'),
             'production_base_url' => rtrim(trim((string) ($input['production_base_url'] ?? $current['production_base_url'])), '/'),
             'portal_url' => trim((string) ($input['portal_url'] ?? $current['portal_url'])),

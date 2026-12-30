@@ -29,6 +29,7 @@
                     <tr>
                         <th>Order</th>
                         <th>Supplier</th>
+                        @if ($branchNames->isNotEmpty())<th>Branch</th>@endif
                         <th>Urgency</th>
                         <th class="num">Total cost</th>
                         <th>Status</th>
@@ -40,6 +41,7 @@
                         <tr>
                             <td><a class="ref" href="{{ route('inventory.orders.show', $order) }}">{{ strtoupper(substr($order->id, -8)) }}</a>@if ($order->isAutomatic) <span class="badge pending" title="Drafted automatically when stock ran low">Auto</span>@endif</td>
                             <td>{{ $names[$order->supplierId] ?? '—' }}</td>
+                            @if ($branchNames->isNotEmpty())<td>{{ $branchNames[$order->branchId] ?? '—' }}</td>@endif
                             <td><span class="badge {{ strtolower($order->urgency) }}">{{ $urgencies[$order->urgency] ?? $order->urgency }}</span></td>
                             <td class="num">₦{{ number_format((float) $order->totalCost, 2) }}</td>
                             <td><span class="badge {{ strtolower($order->status) }}">{{ ucfirst(strtolower($order->status)) }}</span></td>
@@ -47,7 +49,7 @@
                         </tr>
                     @empty
                         <tr>
-                            <td class="empty" colspan="6">No purchase orders.</td>
+                            <td class="empty" colspan="{{ $branchNames->isNotEmpty() ? 7 : 6 }}">No purchase orders.</td>
                         </tr>
                     @endforelse
                 </tbody>
@@ -81,6 +83,9 @@
                 <p class="ask">Add a supplier and an active product before drafting a purchase order.</p>
             @else
                 <x-ui.select name="supplierId" label="Supplier" :required="true" :value="$drafting ? old('supplierId', '') : ''" :options="['' => 'Choose a supplier'] + $suppliers->all()" />
+                @if ($pickBranch !== [])
+                    <x-ui.select name="branchId" label="For branch" :value="$drafting ? old('branchId', array_key_first($pickBranch)) : array_key_first($pickBranch)" :options="$pickBranch" />
+                @endif
                 <x-ui.select name="urgency" label="Urgency" :value="$drafting ? old('urgency', 'LOW') : 'LOW'" :options="$urgencies" />
                 <label>
                     <span>Notes</span>

@@ -167,6 +167,8 @@
                     </section>
                 @elseif ($section === 'storefront')
                     @include('merchant.partials.storefront-settings')
+                @elseif ($section === 'delivery' && $deliveryShared)
+                    @include('merchant.partials.shared-delivery-settings')
                 @elseif ($section === 'delivery')
                     <section class="card profile-narrow">
                         <form method="post" action="{{ route('settings.delivery') }}" data-busy>

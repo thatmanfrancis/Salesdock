@@ -43,6 +43,7 @@ class BranchStock extends Model
     {
         return [
             'quantity' => 'integer',
+            'restockDraftedAt' => 'datetime',
             'createdAt' => 'datetime',
             'updatedAt' => 'datetime',
         ];

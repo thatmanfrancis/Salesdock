@@ -10,7 +10,9 @@ use App\Models\Order;
 use App\Models\WebhookEvent;
 use App\Services\DeliveryBooking;
 use App\Services\FezDelivery;
+use App\Support\BranchAccess;
 use App\Support\Permissions;
+use App\Support\PhoneNumber;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -21,6 +23,9 @@ class DeliveryController extends MerchantController
     public function updateAccount(Request $request, FezDelivery $fez): RedirectResponse
     {
         abort_unless($this->canManageDeliverySettings(), 403);
+        if ($fez->shared()) {
+            return $this->updatePickup($request);
+        }
 
         $data = $request->validate([
             'environment' => ['required', 'in:sandbox,production'],
@@ -97,6 +102,42 @@ class DeliveryController extends MerchantController
         return redirect()->route('settings', ['section' => 'delivery'])->with('status', 'Fez delivery settings saved. Funding stays in Fez — SalesDock does not collect delivery top-ups.');
     }
 
+    /** Shops on SalesDock's account set where to collect from. A login saved earlier stays for deliveries it already booked. */
+    private function updatePickup(Request $request): RedirectResponse
+    {
+        $enabled = $request->boolean('enabled');
+        $needed = $enabled ? 'required' : 'nullable';
+        $data = $request->validate([
+            'pickupName' => [$needed, 'string', 'max:255'],
+            'pickupPhone' => [$needed, 'string', 'max:50', function (string $attribute, mixed $value, \Closure $fail) use ($enabled): void {
+                if ($enabled && ! PhoneNumber::e164((string) $value)) {
+                    $fail('Enter a phone number the rider can call, such as 0803 123 4567.');
+                }
+            }],
+            'pickupAddress' => [$needed, 'string', 'max:1000'],
+            'pickupState' => [$needed, 'string', 'in:'.implode(',', FezDelivery::states())],
+            'packagingWeightKg' => ['nullable', 'numeric', 'min:0', 'max:100'],
+        ], [
+            'required' => 'The rider needs a pickup name, phone, address and state before you can offer delivery.',
+        ]);
+
+        $account = DeliveryAccount::query()->firstOrNew(['tenantId' => $this->tenantId()]);
+        $account->forceFill([
+            'provider' => 'FEZ',
+            'enabled' => $enabled,
+            'autoBook' => $request->boolean('autoBook'),
+            'pickupName' => $data['pickupName'] ?? null,
+            'pickupPhone' => $data['pickupPhone'] ?? null,
+            'pickupAddress' => $data['pickupAddress'] ?? null,
+            'pickupState' => $data['pickupState'] ?? null,
+            'packagingWeightKg' => $data['packagingWeightKg'] ?? 0,
+        ])->save();
+
+        return redirect()->route('settings', ['section' => 'delivery'])->with('status', $enabled
+            ? 'Saved. Customers can choose doorstep delivery for products that have a weight.'
+            : 'Saved. Doorstep delivery is off for your shop.');
+    }
+
     public function testAccount(FezDelivery $fez): RedirectResponse
     {
         abort_unless($this->canManageDeliverySettings(), 403);
@@ -122,7 +163,14 @@ class DeliveryController extends MerchantController
             return back()->withErrors(['delivery' => 'Book Fez only after this order has been paid/completed.']);
         }
 
-        $booking->book($delivery);
+        try {
+            $booking->book($delivery);
+        } catch (\RuntimeException $exception) {
+            return back()->withErrors(['delivery' => $exception->getMessage()]);
+        }
+        if ($delivery->paidBySalesDock()) {
+            return back()->with('status', 'Delivery updated.');
+        }
 
         return back()->with('status', $delivery->refresh()->status === 'AWAITING_FEZ_PAYMENT'
             ? 'Fez created the delivery but is waiting for wallet payment. Top up in Fez, then refresh this order.'
@@ -134,7 +182,7 @@ class DeliveryController extends MerchantController
         $this->guardDelivery($delivery);
         $booking->refresh($delivery);
 
-        return back()->with('status', 'Fez delivery status refreshed.');
+        return back()->with('status', 'Delivery status refreshed.');
     }
 
     public function cancel(Request $request, Delivery $delivery, DeliveryBooking $booking): RedirectResponse
@@ -148,7 +196,9 @@ class DeliveryController extends MerchantController
             return back()->withErrors(['delivery' => $e->getMessage()]);
         }
 
-        return back()->with('status', 'Fez delivery cancelled. Any eligible refund goes back to the merchant Fez wallet.');
+        return back()->with('status', $delivery->paidBySalesDock()
+            ? 'Delivery cancelled. Refund the customer if they no longer want the order.'
+            : 'Fez delivery cancelled. Any eligible refund goes back to the merchant Fez wallet.');
     }
 
     public function registerWebhook(FezDelivery $fez): RedirectResponse
@@ -184,17 +234,21 @@ class DeliveryController extends MerchantController
         $orderNumber = $payload['orderNumber'] ?? $payload['orderNo'];
         $status = $payload['status'] ?? $payload['orderStatus'];
         $matches = Delivery::query()->where('provider', 'FEZ')->where('providerOrderNo', $orderNumber)
-            ->when($accountId !== null, fn ($query) => $query->where('deliveryAccountId', $accountId))
+            ->when($accountId !== null, fn ($query) => $accountId === DeliveryAccount::PLATFORM_ID
+                ? $query->where('billedTo', 'PLATFORM')
+                : $query->where('deliveryAccountId', $accountId)->where('billedTo', 'SHOP'))
             ->limit(2)->get();
         if ($matches->count() !== 1) {
             return response()->json(['ok' => false, 'message' => 'Delivery could not be matched to one Fez account.'], 404);
         }
         $delivery = $matches->first();
-        $account = $delivery->deliveryAccountId
-            ? DeliveryAccount::query()->whereKey($delivery->deliveryAccountId)->first()
-            : DeliveryAccount::query()->where('tenantId', $delivery->tenantId)->first();
+        $account = match (true) {
+            $delivery->paidBySalesDock() => DeliveryAccount::platform(),
+            $delivery->deliveryAccountId !== null => DeliveryAccount::query()->whereKey($delivery->deliveryAccountId)->first(),
+            default => DeliveryAccount::query()->where('tenantId', $delivery->tenantId)->first(),
+        };
         $timestamp = (string) $request->header('X-Timestamp', '');
-        if (! $account || $account->tenantId !== $delivery->tenantId || ! $fez->webhookSignatureValid(
+        if (! $account || $account->tenantId !== ($delivery->paidBySalesDock() ? null : $delivery->tenantId) || ! $fez->webhookSignatureValid(
             $account, $orderNumber, $status, $timestamp, (string) $request->header('X-Signature', '')
         )) {
             return response()->json(['ok' => false, 'message' => 'Invalid or expired Fez webhook signature.'], 401);
@@ -222,6 +276,7 @@ class DeliveryController extends MerchantController
     private function deliveryForOrder(Order $order): Delivery
     {
         abort_unless($order->tenantId === $this->tenantId(), 404);
+        abort_unless(BranchAccess::seesOrder($this->user(), $order), 404);
         $delivery = Delivery::query()->where('orderId', $order->id)->where('tenantId', $this->tenantId())->first();
         abort_unless($delivery, 404);
 
@@ -231,6 +286,7 @@ class DeliveryController extends MerchantController
     private function guardDelivery(Delivery $delivery): void
     {
         abort_unless($delivery->tenantId === $this->tenantId(), 404);
+        abort_unless(BranchAccess::seesOrder($this->user(), Order::query()->findOrFail($delivery->orderId)), 404);
     }
 
     private function canManageDeliverySettings(): bool

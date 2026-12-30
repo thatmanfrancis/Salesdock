@@ -135,7 +135,7 @@
                     @unless ($isOwner)
                         <x-ui.select name="roleId" label="Role" :required="true" :value="$editing ? old('roleId', $member->roleId) : $member->roleId" :options="$roles->all()" />
                     @endunless
-                    <x-ui.select name="branchId" label="Branch" :required="true" :value="$editing ? old('branchId', $member->branchId) : ($member->branchId ?? '')" :options="$branches->all()" />
+                    <x-ui.select name="branchId" label="Branch" :required="true" :value="$fixedBranch ? $branches->keys()->first() : ($editing ? old('branchId', $member->branchId) : ($member->branchId ?? ''))" :options="$branches->all()" />
                     <label class="wide">
                         <span>New password</span>
                         <input type="password" name="password" placeholder="Leave blank to keep the current password" minlength="8">

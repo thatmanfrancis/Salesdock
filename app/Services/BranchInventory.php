@@ -7,6 +7,8 @@ use App\Models\BranchStock;
 use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\StockMovement;
+use App\Support\BranchAccess;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -127,6 +129,60 @@ class BranchInventory
     }
 
     /**
+     * Shows products to online shoppers with only what the online branch can send. For reading, never for saving.
+     *
+     * @template TProducts of Collection<int, Product>
+     *
+     * @param  TProducts  $products
+     * @return TProducts
+     */
+    public function forOnline(Collection $products, string $tenantId): Collection
+    {
+        if ($products->isEmpty() || ! BranchAccess::multi($tenantId) || ! $branchId = BranchAccess::online($tenantId)) {
+            return $products;
+        }
+        $atBranch = $this->availableQuantitiesAt($tenantId, $branchId, $products->pluck('id')->all());
+
+        return $products->each(function (Product $product) use ($atBranch): void {
+            $free = max(0, min((int) $product->currentStock - (int) $product->reservedQty, $atBranch[$product->id] ?? 0));
+            $product->forceFill(['currentStock' => $free, 'reservedQty' => 0])->syncOriginal();
+        });
+    }
+
+    /**
+     * SQL for a product's count at one branch, for filtering lists. Stock never given to a branch counts at the main one.
+     *
+     * @return array{0: string, 1: list<string>}
+     */
+    public function levelSql(string $tenantId, string $branchId): array
+    {
+        $sum = '(select sum(bs."quantity") from branch_stocks bs where bs."productId" = products.id and bs."branchId" ';
+
+        return $branchId === $this->mainBranchId($tenantId)
+            ? ['(products."currentStock" - coalesce('.$sum.'<> ?), 0))', [$branchId]]
+            : ['coalesce('.$sum.'= ?), 0)', [$branchId]];
+    }
+
+    /**
+     * Products running low at a branch, or in the whole shop. A branch that never stocked a product is not short of it.
+     *
+     * @param  Builder<Product>  $products
+     * @return Builder<Product>
+     */
+    public function low(Builder $products, string $tenantId, ?string $branchId): Builder
+    {
+        if (! $branchId) {
+            return $products->whereColumn('currentStock', '<=', 'minThreshold');
+        }
+        [$level, $bindings] = $this->levelSql($tenantId, $branchId);
+        if ($branchId !== $this->mainBranchId($tenantId)) {
+            $products->whereRaw('exists (select 1 from branch_stocks bs where bs."productId" = products.id and bs."branchId" = ?)', [$branchId]);
+        }
+
+        return $products->whereRaw($level.' <= products."minThreshold"', $bindings);
+    }
+
+    /**
      * Adds stock to a branch (main when none given) and logs the movement.
      */
     public function add(Product $product, int $qty, ?string $branchId, ?string $type, array $log = []): void
@@ -210,6 +266,9 @@ class BranchInventory
         $reference = 'TRF-'.strtoupper(substr((string) str()->ulid(), -8));
         $this->apply($product, [$fromBranchId => -$qty], 'TRANSFER_OUT', ['reference' => $reference, 'notes' => $notes]);
         $this->apply($product, [$toBranchId => $qty], 'TRANSFER_IN', ['reference' => $reference, 'notes' => $notes]);
+        // The shop's total has not changed, so nothing else would notice that the sending branch is now low.
+        $productId = $product->id;
+        DB::afterCommit(fn () => app(RestockWatcher::class)->check($productId));
     }
 
     /**

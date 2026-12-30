@@ -176,6 +176,7 @@ class BillingService
                         // The stock has gone to someone else, so the shop has to restock or refund.
                     }
                 }
+                app(DeliveryStatement::class)->collected($order, $gateway->name(), (string) ($payment['tx_ref'] ?? ''));
                 if (! in_array($order->status, ['PENDING', 'RESERVED'], true)) {
                     if (! in_array($gatewayRef, $metadata['reviewPaymentIds'] ?? [], true)) {
                         $metadata['needsReview'] = true;

@@ -46,6 +46,11 @@ class Notices
         if (self::limited($user)) {
             $query->whereIn('type', array_keys(self::types(true)));
         }
+        if (BranchAccess::limited($user)) {
+            $branchId = BranchAccess::home($user);
+            $query->where(fn ($mine) => $mine->where('branchId', $branchId)
+                ->orWhere(fn ($general) => $general->whereNull('branchId')->where('type', 'SYSTEM')));
+        }
 
         return $query;
     }

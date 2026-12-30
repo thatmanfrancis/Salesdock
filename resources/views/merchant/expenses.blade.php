@@ -20,6 +20,9 @@
 
 @section('content')
     <div class="page">
+        @if ($viewing)
+            <p class="note branch-scope">Showing <strong>{{ $viewingName }}</strong> only. Expenses for the whole business are not counted here.</p>
+        @endif
         <div class="ledger-line wide">
             <article>
                 <span>Gross revenue</span>
@@ -99,6 +102,7 @@
                         <th>Date</th>
                         <th>Expense</th>
                         <th>Category</th>
+                        @if ($branchNames->isNotEmpty())<th>Branch</th>@endif
                         <th>Payment</th>
                         <th class="num">Amount</th>
                         <th></th>
@@ -128,6 +132,7 @@
                                 @endif
                             </td>
                             <td><span class="pill">{{ $labels[$expense->category] ?? $expense->category }}</span></td>
+                            @if ($branchNames->isNotEmpty())<td>{{ $branchNames[$expense->branchId] ?? 'Whole business' }}</td>@endif
                             <td>{{ $methods[$expense->paymentMethod ?? ''] ?? '—' }}</td>
                             <td class="num spend">{{ $money($expense->amount) }}</td>
                             <td>
@@ -136,7 +141,7 @@
                                         <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
                                     </button>
                                     <div class="more-menu" hidden>
-                                        <button type="button" data-edit data-url="{{ route('expenses.update', $expense) }}" data-id="{{ $expense->id }}" data-title="{{ $expense->title }}" data-category="{{ $expense->category }}" data-method="{{ $expense->paymentMethod }}" data-amount="{{ $expense->amount }}" data-day="{{ $when }}" data-notes="{{ $expense->notes }}" data-items='@json($itemRows)'>Edit</button>
+                                        <button type="button" data-edit data-url="{{ route('expenses.update', $expense) }}" data-id="{{ $expense->id }}" data-title="{{ $expense->title }}" data-branch="{{ $expense->branchId }}" data-category="{{ $expense->category }}" data-method="{{ $expense->paymentMethod }}" data-amount="{{ $expense->amount }}" data-day="{{ $when }}" data-notes="{{ $expense->notes }}" data-items='@json($itemRows)'>Edit</button>
                                         <button type="button" class="danger" data-remove data-url="{{ route('expenses.destroy', $expense) }}" data-title="{{ $expense->title }}">Delete</button>
                                     </div>
                                 </div>
@@ -144,7 +149,7 @@
                         </tr>
                         @if ($hasDetail)
                             <tr class="exp-detail" hidden>
-                                <td colspan="6">
+                                <td colspan="{{ $branchNames->isNotEmpty() ? 7 : 6 }}">
                                     @if ($expense->items->isNotEmpty())
                                         <ul class="exp-lines">
                                             @foreach ($expense->items as $item)
@@ -164,7 +169,7 @@
                         @endif
                     @empty
                         <tr>
-                            <td class="empty" colspan="6">{{ $search !== '' ? 'No expenses match “'.$search.'”.' : 'No expenses logged.' }}</td>
+                            <td class="empty" colspan="{{ $branchNames->isNotEmpty() ? 7 : 6 }}">{{ $search !== '' ? 'No expenses match “'.$search.'”.' : 'No expenses logged.' }}</td>
                         </tr>
                     @endforelse
                 </tbody>
@@ -212,6 +217,9 @@
                 <input name="title" value="{{ $open ? old('title') : '' }}" placeholder="Market run, Monthly rent…" required maxlength="255" data-field="title">
             </label>
             <div class="exp-grid">
+                @if ($branchNames->isNotEmpty() && ! $viewing)
+                    <x-ui.select name="branchId" label="Branch" :value="$open ? old('branchId', '') : ''" :options="['' => 'Whole business'] + $branchNames->all()" />
+                @endif
                 <x-ui.select name="category" label="Category" :required="true" :value="$open ? old('category', 'OTHER') : 'OTHER'" :options="$labels" />
                 <x-ui.date name="date" label="Date" :required="true" :value="$open ? old('date', $today) : $today" />
                 <x-ui.select name="paymentMethod" label="Paid with" :value="$open ? old('paymentMethod', '') : ''" :options="['' => 'Not set'] + $methods" />
@@ -366,6 +374,7 @@
             setField('title', data.title || '');
             setField('category', data.category || 'OTHER');
             setField('paymentMethod', data.method || '');
+            setField('branchId', data.branch || '');
             setField('date', data.date || form.dataset.today);
             setField('notes', data.notes || '');
             amountInput.value = data.amount || '';
@@ -406,6 +415,7 @@
             button.addEventListener('click', () => {
                 openExpense('edit', {
                     url: button.dataset.url,
+                    branch: button.dataset.branch,
                     id: button.dataset.id,
                     title: button.dataset.title,
                     category: button.dataset.category,

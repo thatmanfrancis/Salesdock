@@ -9,6 +9,7 @@ use App\Models\Branch;
 use App\Models\Customer;
 use App\Models\Delivery;
 use App\Models\DeliveryAccount;
+use App\Models\DeliveryCharge;
 use App\Models\Expense;
 use App\Models\ExpenseItem;
 use App\Models\FinancialGoal;
@@ -28,6 +29,8 @@ use App\Models\Tenant;
 use App\Models\TenantRegistration;
 use App\Models\User;
 use App\Models\VatSettings;
+use App\Services\BranchOverview;
+use App\Services\DeliveryStatement;
 use App\Services\FezDelivery;
 use App\Services\PaymentManager;
 use App\Services\PosPayments;
@@ -37,6 +40,7 @@ use App\Services\SubscriptionPricing;
 use App\Services\TaxReturns;
 use App\Support\Approval;
 use App\Support\AuthMail;
+use App\Support\BranchAccess;
 use App\Support\Notices;
 use App\Support\Password;
 use App\Support\Permissions;
@@ -83,7 +87,7 @@ class OfficeController extends MerchantController
         if (! array_key_exists($channel, $channels)) {
             $channel = '';
         }
-        $staff = User::query()->where('tenantId', $tenantId)->orderBy('name')->pluck('name', 'id');
+        $staff = BranchAccess::staff(User::query()->where('tenantId', $tenantId), $tenantId, $this->branchId())->orderBy('name')->pluck('name', 'id');
         $cashierId = (string) $request->query('cashier', '');
         if ($cashierId !== '' && ! $staff->has($cashierId)) {
             $cashierId = '';
@@ -91,7 +95,7 @@ class OfficeController extends MerchantController
         $from = $this->ledgerDay((string) $request->query('from', ''));
         $to = $this->ledgerDay((string) $request->query('to', ''), true);
 
-        $query = SalesLedger::query()->where('tenantId', $tenantId);
+        $query = $this->branchLedger($tenantId, $this->branchId());
         if ($channel !== '') {
             $query->where('channel', $channel);
         }
@@ -151,7 +155,7 @@ class OfficeController extends MerchantController
         if (! array_key_exists($channel, $channels)) {
             $channel = '';
         }
-        $staff = User::query()->where('tenantId', $tenantId)->orderBy('name')->pluck('name', 'id');
+        $staff = BranchAccess::staff(User::query()->where('tenantId', $tenantId), $tenantId, $this->branchId())->orderBy('name')->pluck('name', 'id');
         $cashierId = (string) $request->query('cashier', '');
         if ($cashierId !== '' && ! $staff->has($cashierId)) {
             $cashierId = '';
@@ -159,7 +163,7 @@ class OfficeController extends MerchantController
         $from = $this->ledgerDay((string) $request->query('from', ''));
         $to = $this->ledgerDay((string) $request->query('to', ''), true);
 
-        $query = SalesLedger::query()->where('tenantId', $tenantId);
+        $query = $this->branchLedger($tenantId, $this->branchId());
         if ($channel !== '') {
             $query->where('channel', $channel);
         }
@@ -176,6 +180,9 @@ class OfficeController extends MerchantController
         $totals = (clone $query)->toBase()->selectRaw('coalesce(sum("grossRevenue"), 0) as gross_revenue, coalesce(sum("netRevenue"), 0) as net_revenue, coalesce(sum("totalVat"), 0) as total_vat, coalesce(sum("grossProfit"), 0) as gross_profit')->first();
         $entries = $query->with('cashier')->latest('createdAt')->limit(500)->get();
         $filters = [];
+        if ($branchName = $this->branchName()) {
+            $filters[] = 'Branch '.$branchName;
+        }
         if ($channel !== '') {
             $filters[] = 'Channel '.$channels[$channel];
         }
@@ -189,7 +196,7 @@ class OfficeController extends MerchantController
             $filters[] = 'To '.$to->timezone('Africa/Lagos')->format('d M Y');
         }
 
-        $spendQuery = Expense::query()->where('tenantId', $tenantId);
+        $spendQuery = Expense::query()->where('tenantId', $tenantId)->when($this->branchId(), fn ($spend, $branchId) => $spend->where('branchId', $branchId));
         if ($from) {
             $spendQuery->where('date', '>=', $from);
         }
@@ -210,11 +217,12 @@ class OfficeController extends MerchantController
             : 'All time';
 
         return view('merchant.financials-report', $this->reportBrand([
-            'title' => 'Financials report',
+            'title' => $branchName ? 'Financials report · '.$branchName : 'Financials report',
             'range' => $range,
             'backUrl' => route('financials', $request->query()),
             'fingerprint' => implode('|', [
                 'financials',
+                $branchName ?? 'all',
                 $range,
                 (string) ($totals->gross_revenue ?? 0),
                 (string) ($totals->net_revenue ?? 0),
@@ -243,6 +251,7 @@ class OfficeController extends MerchantController
 
     public function storeGoal(Request $request)
     {
+        abort_if($this->branchLimited(), 403);
         $data = $request->validate([
             'title' => ['required', 'string', 'max:255'],
             'type' => ['required', 'in:REVENUE,ORDERS,PROFIT,NEW_CUSTOMERS'],
@@ -264,6 +273,7 @@ class OfficeController extends MerchantController
     {
         abort_unless($this->managesFinancials(), 403);
         abort_unless($ledger->tenantId === $this->tenantId(), 404);
+        abort_if($this->branchLimited() && ! $this->branchLedger($ledger->tenantId, $this->branchId())->whereKey($ledger->id)->exists(), 404);
         $ledger->load(['cashier', 'items']);
 
         return view('merchant.ledger', [
@@ -422,14 +432,14 @@ class OfficeController extends MerchantController
             ->get();
         $suggestions = ExpenseItem::query()
             ->where('tenantId', $tenantId)
+            ->when($this->branchLimited(), fn ($items) => $items->whereIn('expenseId', Expense::query()->where('tenantId', $tenantId)->where('branchId', $this->branchId())->select('id')))
             ->toBase()
             ->selectRaw('min(name) as name, count(*) as uses')
             ->groupByRaw('lower(name)')
             ->orderByDesc('uses')
             ->limit(200)
             ->pluck('name');
-        $books = SalesLedger::query()
-            ->where('tenantId', $tenantId)
+        $books = $this->branchLedger($tenantId, $this->branchId())
             ->whereBetween('createdAt', [$from, $to])
             ->toBase()
             ->selectRaw('coalesce(sum("grossRevenue"), 0) as gross, coalesce(sum("totalCogs"), 0) as cogs, coalesce(sum("grossProfit"), 0) as profit')
@@ -447,6 +457,9 @@ class OfficeController extends MerchantController
         $page = min($pages, max(1, (int) $request->query('page', 1)));
 
         return view('merchant.expenses', [
+            'branchNames' => BranchAccess::multi($tenantId) ? BranchAccess::all($tenantId)->pluck('name', 'id') : collect(),
+            'viewing' => $this->branchId(),
+            'viewingName' => $this->branchName(),
             'expenses' => $query->with('items')->orderByDesc('date')->orderByDesc('createdAt')->forPage($page, $perPage)->get(),
             'categories' => ['' => 'All'] + $categories,
             'labels' => $categories,
@@ -480,6 +493,7 @@ class OfficeController extends MerchantController
         abort_unless($this->managesFinancials(), 403);
         $expense = new Expense([
             'tenantId' => $this->tenantId(),
+            'branchId' => $this->branchId(),
             'createdBy' => $this->user()->id,
         ]);
         $this->saveExpense($request, $expense);
@@ -565,7 +579,7 @@ class OfficeController extends MerchantController
             'from' => $start->copy()->timezone('Africa/Lagos')->toDateString(),
             'to' => $end->copy()->timezone('Africa/Lagos')->toDateString(),
             'range' => $start->copy()->timezone('Africa/Lagos')->format('d M').' – '.$end->copy()->timezone('Africa/Lagos')->format('d M Y'),
-            'filtered' => $period !== '30' || $branchId !== null,
+            'filtered' => $period !== '30' || ($branchId !== null && ! $this->branchId()),
             'kpis' => [
                 'gross' => $gross,
                 'cogs' => $current['cogs'],
@@ -582,7 +596,8 @@ class OfficeController extends MerchantController
             'chart' => $this->analyticsChart($tenantId, $start, $end, $branchId),
             'channels' => $this->analyticsChannels($tenantId, $start, $end, $branchId),
             'dayparts' => $this->analyticsDayparts($tenantId, $start, $end, $branchId),
-            'branches' => $this->analyticsBranches($tenantId, $start, $end),
+            'branches' => $this->branchId() ? [] : $this->analyticsBranches($tenantId, $start, $end),
+            'oneBranch' => (bool) $this->branchId(),
             'staffRows' => $this->analyticsStaff($tenantId, $start, $end, $branchId),
             'products' => $this->analyticsProducts($tenantId, $start, $end, $branchId),
         ]);
@@ -628,7 +643,8 @@ class OfficeController extends MerchantController
             ],
             'channels' => $this->analyticsChannels($tenantId, $start, $end, $branchId),
             'dayparts' => $this->analyticsDayparts($tenantId, $start, $end, $branchId),
-            'branches' => $this->analyticsBranches($tenantId, $start, $end),
+            'branches' => $this->branchId() ? [] : $this->analyticsBranches($tenantId, $start, $end),
+            'oneBranch' => (bool) $this->branchId(),
             'staffRows' => $this->analyticsStaff($tenantId, $start, $end, $branchId),
             'products' => $this->analyticsProducts($tenantId, $start, $end, $branchId),
             'period' => $period,
@@ -646,12 +662,13 @@ class OfficeController extends MerchantController
         $status = (string) $request->query('status', '');
         $shopRoles = Role::query()->where('tenantId', $tenantId)->orderBy('name')->get();
         $roles = $shopRoles->pluck('name', 'id');
-        $branches = Branch::query()->where('tenantId', $tenantId)->orderBy('name')->pluck('name', 'id');
+        $branches = $this->staffBranches($tenantId);
+        $viewing = $this->branchId();
         $assignable = $shopRoles->filter(fn (Role $role): bool => $role->name !== 'Owner'
             && $this->canDelegateRole($role->role, $role->permissions ?? []))->pluck('name', 'id');
         [$slots, $limit] = $this->staffSlots($tenantId);
 
-        $query = User::query()->with(['role', 'branch'])->where('tenantId', $tenantId);
+        $query = BranchAccess::staff(User::query()->with(['role', 'branch'])->where('tenantId', $tenantId), $tenantId, $viewing);
         if ($q !== '') {
             $query->where(function ($inner) use ($q) {
                 $inner->where('name', 'ilike', '%'.$q.'%')
@@ -661,6 +678,9 @@ class OfficeController extends MerchantController
         }
         if ($roleId !== '' && $roles->has($roleId)) {
             $query->where('roleId', $roleId);
+        }
+        if ($viewing) {
+            $branchId = '';
         }
         if ($branchId === 'none') {
             $query->whereNull('branchId');
@@ -688,6 +708,7 @@ class OfficeController extends MerchantController
             'assignable' => $assignable,
             'branches' => $branches,
             'canWrite' => $this->writesStaff(),
+            'viewing' => $viewing,
             'slots' => $slots,
             'limit' => $limit,
             'full' => $slots >= $limit,
@@ -707,6 +728,9 @@ class OfficeController extends MerchantController
             return back()->withErrors(['staff' => 'Staff limit reached. Upgrade the plan to add more.'])->withInput();
         }
 
+        if ($this->branchLimited()) {
+            $request->merge(['branchId' => $this->branchId()]);
+        }
         $data = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255'],
@@ -734,7 +758,7 @@ class OfficeController extends MerchantController
             'passwordHash' => Hash::make($data['password'], ['rounds' => 12]),
             'pin' => hash('sha256', '0000'),
             'pinIsDefault' => true,
-            'phone' => $data['phone'] ?: null,
+            'phone' => ($data['phone'] ?? null) ?: null,
             'roleId' => $role->id,
             'branchId' => $branch->id,
             'isActive' => true,
@@ -772,7 +796,7 @@ class OfficeController extends MerchantController
     public function showStaff(User $user)
     {
         abort_unless($this->seesStaff(), 403);
-        abort_unless($user->tenantId === $this->tenantId(), 404);
+        $this->guardStaffBranch($user);
         $user->load(['role', 'branch']);
         $tenantId = $this->tenantId();
         $actor = $this->user();
@@ -784,9 +808,11 @@ class OfficeController extends MerchantController
             'isSelf' => $user->id === $actor->id,
             'roles' => Role::query()->where('tenantId', $tenantId)->where('name', '!=', 'Owner')->orderBy('name')->get()
                 ->filter(fn (Role $role): bool => $this->canDelegateRole($role->role, $role->permissions ?? []))->pluck('name', 'id'),
-            'branches' => Branch::query()->where('tenantId', $tenantId)->orderBy('name')->pluck('name', 'id'),
+            'branches' => $this->staffBranches($tenantId),
+            'fixedBranch' => $this->branchLimited(),
             'activity' => ActivityLog::query()
                 ->where('tenantId', $tenantId)
+                ->when($user->role?->name === 'Owner' && $this->branchLimited(), fn ($query) => $query->whereRaw('1 = 0'))
                 ->where('userId', $user->id)
                 ->latest('timestamp')
                 ->limit(20)
@@ -798,11 +824,15 @@ class OfficeController extends MerchantController
     public function updateStaff(Request $request, User $user): RedirectResponse
     {
         abort_unless($this->writesStaff(), 403);
-        abort_unless($user->tenantId === $this->tenantId(), 404);
+        $this->guardStaffBranch($user);
         $user->load('role');
         $isOwner = $user->role?->name === 'Owner';
         abort_if($isOwner && $user->id !== $this->user()->id, 403);
         $this->authorizeStaffTarget($user);
+        if ($this->branchLimited()) {
+            // Only the owner moves people between branches.
+            $request->merge(['branchId' => $this->branchId()]);
+        }
 
         $data = $request->validate([
             'name' => ['required', 'string', 'max:255'],
@@ -850,7 +880,7 @@ class OfficeController extends MerchantController
     public function toggleStaff(Request $request, User $user)
     {
         abort_unless($this->writesStaff(), 403);
-        abort_unless($user->tenantId === $this->tenantId(), 404);
+        $this->guardStaffBranch($user);
         $user->load('role');
         abort_if($user->id === $this->user()->id, 403);
         abort_if($user->role?->name === 'Owner', 403);
@@ -871,7 +901,7 @@ class OfficeController extends MerchantController
     public function resetStaffPin(Request $request, User $user): RedirectResponse
     {
         abort_unless($this->writesStaff(), 403);
-        abort_unless($user->tenantId === $this->tenantId(), 404);
+        $this->guardStaffBranch($user);
         abort_if($user->role?->name === 'Owner', 403);
         $this->authorizeStaffTarget($user);
 
@@ -898,7 +928,7 @@ class OfficeController extends MerchantController
         if (! preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $period)) {
             $period = '';
         }
-        $people = User::query()->where('tenantId', $tenantId)->orderBy('name')->pluck('name', 'id');
+        $people = BranchAccess::staff(User::query()->where('tenantId', $tenantId), $tenantId, $this->branchId())->orderBy('name')->pluck('name', 'id');
         if (! $people->has($staffId)) {
             $staffId = '';
         }
@@ -906,7 +936,7 @@ class OfficeController extends MerchantController
             $status = '';
         }
 
-        $query = StaffPayroll::query()->with('user.role')->where('tenantId', $tenantId);
+        $query = BranchAccess::staff(StaffPayroll::query()->with('user.role')->where('tenantId', $tenantId), $tenantId, $this->branchId());
         if ($period !== '') {
             $query->where('period', $period);
         }
@@ -957,6 +987,7 @@ class OfficeController extends MerchantController
         StaffPayroll::query()->create($this->payrollAmounts($data) + [
             'tenantId' => $tenantId,
             'userId' => $person->id,
+            'branchId' => $person->branchId,
             'period' => $data['period'],
             'isPaid' => false,
         ]);
@@ -967,7 +998,7 @@ class OfficeController extends MerchantController
     public function updatePayroll(Request $request, StaffPayroll $payroll)
     {
         abort_unless($this->seesPayroll(), 403);
-        abort_unless($payroll->tenantId === $this->tenantId(), 404);
+        $this->guardPayroll($payroll);
 
         $data = $this->payrollData($request);
         $person = $this->payrollPerson($payroll->tenantId, $data['userId']);
@@ -982,6 +1013,7 @@ class OfficeController extends MerchantController
 
         $payroll->fill($this->payrollAmounts($data) + [
             'userId' => $person->id,
+            'branchId' => $payroll->userId === $person->id ? $payroll->branchId : $person->branchId,
             'period' => $data['period'],
         ]);
         $payroll->save();
@@ -998,7 +1030,7 @@ class OfficeController extends MerchantController
     public function payPayroll(Request $request, StaffPayroll $payroll)
     {
         abort_unless($this->seesPayroll(), 403);
-        abort_unless($payroll->tenantId === $this->tenantId(), 404);
+        $this->guardPayroll($payroll);
         abort_if($payroll->isPaid, 403);
 
         $payroll->isPaid = true;
@@ -1018,7 +1050,7 @@ class OfficeController extends MerchantController
     public function printPayroll(StaffPayroll $payroll)
     {
         abort_unless($this->seesPayroll(), 403);
-        abort_unless($payroll->tenantId === $this->tenantId(), 404);
+        $this->guardPayroll($payroll);
         $payroll->load('user.role');
 
         return view('merchant.payslip', [
@@ -1054,6 +1086,21 @@ class OfficeController extends MerchantController
         ]);
     }
 
+    public function viewBranch(Request $request): RedirectResponse
+    {
+        $user = $this->user();
+        abort_unless(BranchAccess::owner($user) && BranchAccess::multi($user->tenantId), 403);
+        $branchId = (string) $request->input('branch', '');
+        abort_unless($branchId === '' || Branch::query()->where('tenantId', $user->tenantId)->whereKey($branchId)->exists(), 404);
+        BranchAccess::pick($user, $branchId ?: null);
+        session()->forget(['pos_cart', 'pos_hold']);
+        $to = $request->input('to') === 'dashboard' ? redirect()->route('dashboard') : back();
+
+        return $to->with('status', $branchId === ''
+            ? 'You are viewing all branches.'
+            : 'You are viewing '.Branch::query()->whereKey($branchId)->value('name').'.');
+    }
+
     public function branches(Request $request)
     {
         abort_unless($this->seesBranches(), 403);
@@ -1081,7 +1128,15 @@ class OfficeController extends MerchantController
         $pages = max(1, (int) ceil($total / $perPage));
         $page = min($pages, max(1, (int) $request->query('page', 1)));
 
+        $multi = BranchAccess::multi($tenantId);
+        $planLimit = BranchAccess::planLimit($tenantId);
+
         return view('merchant.branches', [
+            'today' => $multi ? app(BranchOverview::class)->today($tenantId) : [],
+            'owner' => BranchAccess::owner($this->user()),
+            'tooMany' => $planLimit !== null && $slots > $planLimit
+                ? ['limit' => $planLimit, 'open' => BranchAccess::all($tenantId)->where('isActive', true)->values()] : null,
+            'states' => FezDelivery::states(),
             'branches' => $query->orderByDesc('isMain')->orderBy('name')->forPage($page, $perPage)->get(),
             'q' => $q,
             'status' => $status,
@@ -1142,6 +1197,25 @@ class OfficeController extends MerchantController
         return back()->with('status', 'Branch saved.');
     }
 
+    /** On a plan that covers fewer branches, the owner chooses which ones stay open. The rest are kept, but closed. */
+    public function keepBranches(Request $request): RedirectResponse
+    {
+        abort_unless($this->seesBranches() && BranchAccess::owner($this->user()), 403);
+        $tenantId = $this->tenantId();
+        $keep = $request->validate(['keep' => ['nullable', 'array'], 'keep.*' => ['string']])['keep'] ?? [];
+        $limit = BranchAccess::planLimit($tenantId);
+        $open = BranchAccess::all($tenantId)->where('isActive', true);
+        $main = $open->firstWhere('isMain', true) ?? $open->first();
+        $kept = $open->filter(fn (Branch $branch): bool => $branch->id === $main?->id || in_array($branch->id, $keep, true));
+        if ($limit !== null && $kept->count() > $limit) {
+            return back()->withErrors(['branch' => 'Your plan covers '.$limit.' open branch'.($limit === 1 ? '' : 'es').', counting the main one. Choose fewer, or upgrade.']);
+        }
+        Branch::query()->where('tenantId', $tenantId)->where('isActive', true)->whereNotIn('id', $kept->pluck('id'))->update(['isActive' => false, 'updatedAt' => now()]);
+        BranchAccess::changed();
+
+        return back()->with('status', 'Saved. '.$kept->pluck('name')->join(', ', ' and ').($kept->count() === 1 ? ' stays' : ' stay').' open.');
+    }
+
     public function toggleBranch(Branch $branch)
     {
         abort_unless($this->seesBranches(), 403);
@@ -1194,6 +1268,9 @@ class OfficeController extends MerchantController
         }
 
         return view('merchant.settings', [
+            'onlineBranch' => BranchAccess::online($tenant->id),
+            'onlineBranches' => BranchAccess::multi($tenant->id)
+                ? BranchAccess::all($tenant->id)->whereIn('id', BranchAccess::selling($tenant->id))->pluck('name', 'id')->all() : [],
             'section' => $section,
             'tenant' => $tenant,
             'vat' => $vat,
@@ -1221,6 +1298,14 @@ class OfficeController extends MerchantController
             'deliveryAccount' => $section === 'delivery' ? DeliveryAccount::query()->firstOrNew(['tenantId' => $tenant->id]) : null,
             'deliveryStates' => $section === 'delivery' ? FezDelivery::states() : [],
             'deliveryConfig' => $section === 'delivery' ? PlatformSetting::delivery() : null,
+            'deliveryShared' => $section === 'delivery' && PlatformSetting::delivery()['shared'] ? [
+                'paidOnline' => $store && app(PaymentManager::class)->active()->ready() && filled($store->{app(PaymentManager::class)->active()->subaccountColumn()}),
+                'available' => app(FezDelivery::class)->enabled() && app(FezDelivery::class)->sharedProblem() === null,
+                'noWeight' => Product::query()->where('tenantId', $tenant->id)->where('isActive', true)->whereIn('availabilityMode', ['BOTH', 'ONLINE_ONLY'])
+                    ->where(fn ($query) => $query->whereNull('weightKg')->orWhere('weightKg', '<=', 0))->count(),
+                'owed' => app(DeliveryStatement::class)->owed($tenant->id),
+                'charges' => DeliveryCharge::query()->with('order')->where('tenantId', $tenant->id)->latest('createdAt')->limit(20)->get(),
+            ] : null,
             'deliveryAttention' => $section === 'delivery'
                 ? Delivery::query()->where('tenantId', $tenant->id)->whereIn('status', Delivery::ATTENTION_STATUSES)->count()
                 : 0,
@@ -1539,7 +1624,10 @@ class OfficeController extends MerchantController
         if (! array_key_exists($module, $modules)) {
             $module = '';
         }
-        $people = User::query()->where('tenantId', $tenantId)->orderBy('name')->pluck('name', 'id');
+        // The owner works across branches, so a manager's log leaves the owner out.
+        $people = BranchAccess::staff(User::query()->where('tenantId', $tenantId), $tenantId, $this->branchId())
+            ->when($this->branchLimited(), fn ($staff) => $staff->whereDoesntHave('role', fn ($role) => $role->where('name', 'Owner')))
+            ->orderBy('name')->pluck('name', 'id');
         $person = (string) $request->query('person', '');
         if ($person !== '' && ! $people->has($person)) {
             $person = '';
@@ -1547,7 +1635,8 @@ class OfficeController extends MerchantController
         $q = mb_substr(trim((string) $request->query('q', '')), 0, 80);
         [$fromAt, $toAt, $from, $to] = $this->historyWindow($request);
 
-        $query = ActivityLog::query()->where('tenantId', $tenantId)->with('user');
+        $query = ActivityLog::query()->where('tenantId', $tenantId)->with('user')
+            ->when($this->branchId(), fn ($logs) => $logs->whereIn('userId', $people->keys()));
         if ($q !== '') {
             $query->where('description', 'ilike', $this->likeTerm($q));
         }
@@ -1645,9 +1734,7 @@ class OfficeController extends MerchantController
     {
         $user = $this->user();
         abort_unless($user->tenantId && $notification->tenantId === $user->tenantId, 404);
-        if (Notices::limited($user) && ! array_key_exists($notification->type, Notices::types(true))) {
-            abort(404);
-        }
+        abort_unless(Notices::scope($user)->whereKey($notification->id)->exists(), 404);
         $notification->isRead = true;
         $notification->readAt = Carbon::now();
         $notification->save();
@@ -2039,10 +2126,16 @@ class OfficeController extends MerchantController
         ]);
     }
 
+    private function guardPayroll(StaffPayroll $payroll): void
+    {
+        abort_unless($payroll->tenantId === $this->tenantId(), 404);
+        abort_if($this->branchLimited() && ! BranchAccess::staff(StaffPayroll::query()->whereKey($payroll->id), $payroll->tenantId, $this->branchId())->exists(), 404);
+    }
+
     private function payrollPerson(string $tenantId, string $userId): User
     {
         $person = User::query()->where('tenantId', $tenantId)->whereKey($userId)->first();
-        if (! $person) {
+        if (! $person || ($this->branchLimited() && BranchAccess::home($person) !== $this->branchId())) {
             throw ValidationException::withMessages([
                 'userId' => 'Choose a staff member from this shop.',
             ]);
@@ -2300,6 +2393,7 @@ class OfficeController extends MerchantController
             'bankAccount' => [Rule::requiredIf($canChangePayoutAccount), 'nullable', 'required_with:bankCode', 'string', 'max:20'],
             'accountName' => ['nullable', 'string', 'max:255'],
             'banner' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
+            'branchId' => ['nullable', 'string', Rule::in(BranchAccess::selling($this->tenantId()))],
         ]);
         $tenant = Tenant::query()->findOrFail($this->tenantId());
         $store = StorefrontConfig::query()->firstOrNew(['tenantId' => $tenant->id]);
@@ -2319,6 +2413,9 @@ class OfficeController extends MerchantController
             'allowGuestOrder' => $request->boolean('allowGuestOrder'),
             'updatedAt' => now(),
         ]);
+        if (! empty($data['branchId']) && BranchAccess::multi($tenant->id)) {
+            $store->branchId = $data['branchId'];
+        }
         if ($request->hasFile('banner')) {
             $store->bannerImageUrl = $this->publicUrl($request->file('banner')->store('shops/'.$tenant->id, 'public'));
         }
@@ -2381,7 +2478,10 @@ class OfficeController extends MerchantController
     private function branchSlots(string $tenantId): array
     {
         $count = Branch::query()->where('tenantId', $tenantId)->where('isActive', true)->count();
-        $limit = (int) (Subscription::query()->with('plan')->where('tenantId', $tenantId)->first()?->plan?->maxBranches ?? 1);
+        $subscription = Subscription::query()->with('plan')->where('tenantId', $tenantId)->first();
+        $limit = $subscription?->onTrial()
+            ? (int) ($subscription->plan?->maxBranches ?? 1)
+            : BranchAccess::planLimit($tenantId) ?? 999999;
 
         return [$count, max(1, $limit)];
     }
@@ -2392,15 +2492,16 @@ class OfficeController extends MerchantController
             'name' => ['required', 'string', 'max:255'],
             'address' => ['nullable', 'string', 'max:500'],
             'phone' => ['nullable', 'string', 'max:50'],
+            'state' => ['nullable', 'string', Rule::in(FezDelivery::states())],
             'form' => ['nullable', 'string'],
             'branch' => ['nullable', 'string'],
         ]);
 
         return [
             'name' => $data['name'],
-            'address' => $data['address'] ?: null,
-            'phone' => $data['phone'] ?: null,
-        ];
+            'address' => ($data['address'] ?? null) ?: null,
+            'phone' => ($data['phone'] ?? null) ?: null,
+        ] + ($request->exists('state') ? ['state' => ($data['state'] ?? null) ?: null] : []);
     }
 
     private function seesStaff(): bool
@@ -2455,6 +2556,20 @@ class OfficeController extends MerchantController
         abort_unless($this->canDelegateRole($role->role, $role->permissions ?? []), 403);
 
         return $role;
+    }
+
+    /** @return Collection<string, string> The branches this person may put staff in. */
+    private function staffBranches(string $tenantId): Collection
+    {
+        return Branch::query()->where('tenantId', $tenantId)
+            ->when($this->branchLimited(), fn ($query) => $query->whereKey($this->branchId()))
+            ->orderBy('name')->pluck('name', 'id');
+    }
+
+    private function guardStaffBranch(User $user): void
+    {
+        abort_unless($user->tenantId === $this->tenantId(), 404);
+        abort_if($this->branchLimited() && BranchAccess::home($user) !== $this->branchId(), 404);
     }
 
     private function authorizeStaffTarget(User $target): void
@@ -2591,6 +2706,9 @@ class OfficeController extends MerchantController
     private function analyticsBranch(Request $request, string $tenantId): array
     {
         $branches = Branch::query()->where('tenantId', $tenantId)->orderByDesc('isMain')->orderBy('name')->pluck('name', 'id');
+        if ($viewing = $this->branchId()) {
+            return [$viewing, $branches->only([$viewing])];
+        }
         $branchId = (string) $request->query('branch', '');
 
         return [$branches->has($branchId) ? $branchId : null, $branches];
@@ -2598,10 +2716,27 @@ class OfficeController extends MerchantController
 
     private function ledgerWindow(string $tenantId, Carbon $start, Carbon $end, ?string $branchId = null): Builder
     {
-        return SalesLedger::query()
-            ->where('tenantId', $tenantId)
-            ->whereBetween('createdAt', [$start, $end])
-            ->when($branchId, fn ($query) => $query->whereIn('orderId', Order::query()->select('id')->where('tenantId', $tenantId)->where('branchId', $branchId)));
+        return $this->branchLedger($tenantId, $branchId)->whereBetween('createdAt', [$start, $end]);
+    }
+
+    /** @return Builder<SalesLedger> */
+    private function branchLedger(string $tenantId, ?string $branchId): Builder
+    {
+        return SalesLedger::query()->where('tenantId', $tenantId)->when($branchId, fn ($query) => $query->whereIn('orderId',
+            BranchAccess::orders(Order::query()->select('id')->where('tenantId', $tenantId), $tenantId, $branchId)));
+    }
+
+    /** The matching rule for raw SQL that reads orders as "o". It takes one binding, the branch. */
+    private function branchSql(string $tenantId, string $branchId): string
+    {
+        return BranchAccess::online($tenantId) === $branchId ? '(o."branchId" = ? or o."branchId" is null)' : 'o."branchId" = ?';
+    }
+
+    private function branchName(): ?string
+    {
+        $branchId = $this->branchId();
+
+        return $branchId ? Branch::query()->whereKey($branchId)->value('name') : null;
     }
 
     private function analyticsTotals(string $tenantId, Carbon $start, Carbon $end, ?string $branchId = null): array
@@ -2728,7 +2863,7 @@ class OfficeController extends MerchantController
     private function analyticsStaff(string $tenantId, Carbon $start, Carbon $end, ?string $branchId = null): array
     {
         $window = [$tenantId, $start->toDateTimeString(), $end->toDateTimeString()];
-        $branchSql = $branchId ? ' and o."branchId" = ?' : '';
+        $branchSql = $branchId ? ' and '.$this->branchSql($tenantId, $branchId) : '';
         $bindings = $branchId ? [...$window, $branchId] : $window;
 
         $sales = collect(DB::select('select l."cashierId" as cashier, count(*) as orders, coalesce(sum(l."grossRevenue"), 0) as revenue, coalesce(sum(o."discountAmount"), 0) as discounts from sales_ledger l left join orders o on o.id = l."orderId" where l."tenantId" = ? and l."createdAt" >= ? and l."createdAt" <= ?'.$branchSql.' group by l."cashierId"', $bindings))
@@ -2783,7 +2918,7 @@ class OfficeController extends MerchantController
         $bindings = [$tenantId, $start->toDateTimeString(), $end->toDateTimeString()];
         $branchSql = '';
         if ($branchId) {
-            $branchSql = ' and l."orderId" in (select o.id from orders o where o."tenantId" = ? and o."branchId" = ?)';
+            $branchSql = ' and l."orderId" in (select o.id from orders o where o."tenantId" = ? and '.$this->branchSql($tenantId, $branchId).')';
             array_push($bindings, $tenantId, $branchId);
         }
         $rows = DB::select('select i."productName" as name, i.sku, coalesce(sum(i."lineTotal"), 0) as revenue, coalesce(sum(i.quantity), 0) as qty, coalesce(sum(i."grossProfit"), 0) as profit, coalesce(sum(i."costPrice" * i.quantity), 0) as cogs from sales_ledger_items i inner join sales_ledger l on l.id = i."ledgerId" where l."tenantId" = ? and l."createdAt" >= ? and l."createdAt" <= ?'.$branchSql.' group by i."productName", i.sku order by revenue desc limit 10', $bindings);
@@ -2863,7 +2998,8 @@ class OfficeController extends MerchantController
         $from = $from->copy()->utc();
         $to = $to->copy()->utc();
 
-        $range = Expense::query()->where('tenantId', $this->tenantId())->whereBetween('date', [$from, $to]);
+        $range = Expense::query()->where('tenantId', $this->tenantId())->whereBetween('date', [$from, $to])
+            ->when($this->branchId(), fn ($spend, $branchId) => $spend->where('branchId', $branchId));
         $query = clone $range;
         if ($category !== '') {
             $query->where('category', $category);
@@ -2940,6 +3076,11 @@ class OfficeController extends MerchantController
 
         $amount = $items !== [] ? round(array_sum(array_column($items, 'amount')), 2) : (float) $data['amount'];
 
+        // The owner, looking at every branch, says which one an expense is for. Left empty, it is for the whole business.
+        if (! $this->branchId() && $request->exists('branchId') && BranchAccess::multi($expense->tenantId)) {
+            $expense->branchId = BranchAccess::all($expense->tenantId)->firstWhere('id', $request->input('branchId'))?->id;
+        }
+
         DB::transaction(function () use ($expense, $data, $items, $amount) {
             $expense->forceFill([
                 'title' => trim($data['title']),
@@ -2964,6 +3105,7 @@ class OfficeController extends MerchantController
     {
         abort_unless($this->managesFinancials(), 403);
         abort_unless($expense->tenantId === $this->tenantId(), 404);
+        abort_if($this->branchLimited() && $expense->branchId !== $this->branchId(), 404);
 
         return $expense;
     }

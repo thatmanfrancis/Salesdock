@@ -48,6 +48,39 @@ class FezDelivery
         return (bool) PlatformSetting::delivery()['enabled'];
     }
 
+    /** Whether new deliveries are booked on SalesDock's own account instead of each shop's. */
+    public function shared(): bool
+    {
+        return (bool) PlatformSetting::delivery()['shared'];
+    }
+
+    /** Why SalesDock's own account cannot be used right now, or null when it can. */
+    public function sharedProblem(): ?string
+    {
+        $platform = DeliveryAccount::platform();
+        if (! $platform?->connected() || $platform->status !== 'CONNECTED') {
+            return 'The SalesDock Fez account is not connected. Save its login and test it first.';
+        }
+        if (($platform->environment === 'production') !== PlatformSetting::takesRealPayments()) {
+            return $platform->environment === 'production'
+                ? 'The SalesDock Fez account is live, but the payment keys are test keys. Real parcels would be sent for test payments, so doorstep delivery is off until both are live or both are test.'
+                : 'The payment keys are live, but the SalesDock Fez account is a test account. Customers would pay for parcels that never go out, so doorstep delivery is off until both are live or both are test.';
+        }
+
+        return null;
+    }
+
+    /** The account whose login and money are used. The shop's own row still says where to collect from. */
+    public function login(DeliveryAccount $account): DeliveryAccount
+    {
+        if ($account->tenantId === null || ! $this->shared()) {
+            return $account;
+        }
+
+        return DeliveryAccount::platform() ?? throw new RuntimeException('The SalesDock delivery account is not set up.');
+    }
+
+    /** The shop's delivery settings when customers may choose delivery, whichever account pays. */
     public function accountFor(string $tenantId): ?DeliveryAccount
     {
         if (! $this->enabled()) {
@@ -55,6 +88,10 @@ class FezDelivery
         }
 
         $account = DeliveryAccount::query()->where('tenantId', $tenantId)->first();
+        if ($this->shared()) {
+            return $account?->enabled && filled($account->pickupPhone) && filled($account->pickupAddress) && filled($account->pickupState)
+                && $this->sharedProblem() === null ? $account : null;
+        }
 
         return $account?->readyForCheckout() ? $account : null;
     }
@@ -133,7 +170,7 @@ class FezDelivery
      */
     public function quote(DeliveryAccount $account, string $destinationState, ?string $pickupState, float $weightKg): array
     {
-        $data = $this->request($account, 'POST', '/order/cost', [
+        $data = $this->request($this->login($account), 'POST', '/order/cost', [
             'state' => self::providerState($destinationState),
             'pickUpState' => self::providerState($pickupState ?: $account->pickupState),
             'weight' => self::providerWeight($weightKg),
@@ -196,6 +233,8 @@ class FezDelivery
                 'senderAddress' => $senderAddress,
                 'senderPhone' => $senderPhone,
             ];
+        } elseif ($account->tenantId === null) {
+            throw new RuntimeException('Add the shop\'s pickup name, phone and address before booking this delivery.', 422);
         }
 
         $data = $this->request($account, 'POST', '/order', $payload);

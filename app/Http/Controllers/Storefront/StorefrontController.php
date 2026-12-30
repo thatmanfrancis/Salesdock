@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Storefront;
 use App\Contracts\PaymentGateway;
 use App\Http\Controllers\Controller;
 use App\Models\Delivery;
+use App\Models\DeliveryAccount;
 use App\Models\Notification;
 use App\Models\Order;
 use App\Models\OrderItem;
@@ -14,18 +15,26 @@ use App\Models\StorefrontConfig;
 use App\Models\Tenant;
 use App\Models\Transaction;
 use App\Services\BillingService;
+use App\Services\BranchInventory;
 use App\Services\DeliveryBooking;
+use App\Services\DeliveryStatement;
 use App\Services\FezDelivery;
+use App\Services\MetaWhatsApp;
 use App\Services\OnlineReservations;
 use App\Services\OrderEmails;
+use App\Services\OrderWhatsApp;
 use App\Services\PaymentManager;
+use App\Services\PromotionPricing;
 use App\Services\SaleRecorder;
 use App\Services\StoreCart;
+use App\Support\BranchAccess;
 use App\Support\Turnstile;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
@@ -33,7 +42,7 @@ use Illuminate\View\View;
 
 class StorefrontController extends Controller
 {
-    public function __construct(private StoreCart $cart) {}
+    public function __construct(private StoreCart $cart, private PromotionPricing $promotions, private BranchInventory $stock) {}
 
     private function serviceRate(): float
     {
@@ -66,11 +75,15 @@ class StorefrontController extends Controller
         $query->orderBy('name');
 
         if ($request->expectsJson()) {
+            $total = $query->count();
+            $matches = $this->stock->forOnline($query->limit(6)->get(), $tenant->id);
+            $prices = $this->promotions->prices($tenant->id, $matches);
+
             return response()->json([
-                'total' => $query->count(),
-                'products' => $query->limit(6)->get()->map(fn (Product $product): array => [
+                'total' => $total,
+                'products' => $matches->map(fn (Product $product): array => [
                     'name' => $product->name,
-                    'price' => (float) $product->price,
+                    'price' => $prices[$product->id]['price'],
                     'image' => $product->imageUrl,
                     'available' => $this->availableQty($product) > 0,
                     'url' => route('store.product', [$slug, $product]),
@@ -78,8 +91,11 @@ class StorefrontController extends Controller
             ]);
         }
 
+        $products = $this->stock->forOnline($query->get(), $tenant->id);
+
         return $this->storeView('store.show', $tenant, $config, [
-            'products' => $query->get(),
+            'products' => $products,
+            'prices' => $this->promotions->prices($tenant->id, $products),
             'search' => $search,
             'category' => $category,
         ]);
@@ -94,9 +110,11 @@ class StorefrontController extends Controller
             && in_array($product->availabilityMode, ['BOTH', 'ONLINE_ONLY'], true),
             404
         );
+        $this->stock->forOnline(collect([$product]), $tenant->id);
 
         return $this->storeView('store.product', $tenant, $config, [
             'product' => $product,
+            'selling' => $this->promotions->price($product),
             'available' => $this->availableQty($product),
         ]);
     }
@@ -174,6 +192,7 @@ class StorefrontController extends Controller
             }
 
             $qty = (int) $qty;
+            $this->stock->forOnline(collect([$product]), $tenant->id);
             $available = $this->availableQty($product);
 
             if ($qty > $available) {
@@ -218,35 +237,38 @@ class StorefrontController extends Controller
 
     public function deliveryQuote(Request $request, string $slug, FezDelivery $fez, DeliveryBooking $booking)
     {
-        [$tenant] = $this->store($slug);
+        [$tenant, $config] = $this->store($slug);
         $data = $request->validate([
             'state' => ['required', 'string', 'in:'.implode(',', FezDelivery::states())],
         ]);
 
-        $account = $fez->accountFor($tenant->id);
+        $account = $this->deliveryAccount($tenant, $config, $fez);
         if (! $account) {
-            return response()->json(['ok' => false, 'message' => 'Fez delivery is not available for this shop.'], 422);
+            return response()->json(['ok' => false, 'message' => 'Doorstep delivery is not available for this shop.'], 422);
         }
 
         $lines = $this->cart->lines($tenant->id);
         if ($lines->isEmpty()) {
             return response()->json(['ok' => false, 'message' => 'Your cart is empty.'], 422);
         }
+        if ($product = $booking->missingWeight($lines)) {
+            return response()->json(['ok' => false, 'message' => $this->notDeliverable($product)], 422);
+        }
 
         try {
             $weight = $booking->cartWeightKg($tenant->id, $lines, $account);
-            $quote = $fez->quote($account, $data['state'], $account->pickupState, $weight);
+            $quote = $fez->quote($account, $data['state'], $booking->pickupSnapshot($account, $tenant)['state'], $weight);
         } catch (\Throwable $e) {
             Log::warning('Fez quote failed', ['tenantId' => $tenant->id, 'error' => $e->getMessage()]);
 
-            return response()->json(['ok' => false, 'message' => 'We could not get a Fez delivery price right now. Choose pickup or try again.'], 422);
+            return response()->json(['ok' => false, 'message' => 'We could not get a delivery price right now. Choose pickup or try again.'], 422);
         }
 
         return response()->json([
             'ok' => true,
             'fee' => $quote['totalCost'],
             'weightKg' => $weight,
-            'message' => 'Fez delivery to '.$data['state'],
+            'message' => 'Doorstep delivery to '.$data['state'],
         ]);
     }
 
@@ -260,7 +282,8 @@ class StorefrontController extends Controller
                 ->with('status', 'Your cart is empty.');
         }
 
-        $deliveryAccount = app(FezDelivery::class)->accountFor($tenant->id);
+        $fez = app(FezDelivery::class);
+        $deliveryAccount = $this->deliveryAccount($tenant, $config, $fez);
         $gateway = app(PaymentManager::class)->active();
         $takesTransfer = filled($config->bankAccount);
 
@@ -271,8 +294,10 @@ class StorefrontController extends Controller
             'gatewayLabel' => $gateway->label(),
             'takesCard' => ! $takesTransfer || $this->takesCard($gateway, $config),
             'takesTransfer' => $takesTransfer,
+            'offersWhatsApp' => app(MetaWhatsApp::class)->canSendOrderUpdates(),
             'deliveryAccount' => $deliveryAccount,
             'deliveryStates' => FezDelivery::states(),
+            'deliveryPaidOnline' => $fez->shared(),
         ]);
     }
 
@@ -290,6 +315,8 @@ class StorefrontController extends Controller
             'deliveryNotes' => ['nullable', 'string', 'max:500'],
             'recipientAlternatePhone' => ['nullable', 'string', 'max:50'],
             'method' => ['required', 'in:CARD,TRANSFER'],
+            'shownSubtotal' => ['nullable', 'numeric'],
+            'whatsAppUpdates' => ['nullable', 'boolean'],
         ]);
 
         if ($data['method'] === 'TRANSFER' && blank($config->bankAccount)) {
@@ -301,6 +328,9 @@ class StorefrontController extends Controller
         if ($lines === []) {
             throw ValidationException::withMessages(['cart' => 'Add at least one product.']);
         }
+        if (isset($data['shownSubtotal']) && abs((float) $data['shownSubtotal'] - $this->cart->subtotal($tenant->id)) > 0.009) {
+            throw ValidationException::withMessages(['cart' => 'Your cart or its prices changed while you were checking out. Check the new total, then place your order.']);
+        }
 
         $deliveryMethod = (string) ($data['deliveryMethod'] ?? 'PICKUP');
         $deliveryAccount = null;
@@ -309,37 +339,45 @@ class StorefrontController extends Controller
 
         if ($deliveryMethod === 'FEZ') {
             if (empty($data['deliveryState']) || empty($data['customerAddress'])) {
-                throw ValidationException::withMessages(['deliveryState' => 'Choose the delivery state and enter the full delivery address for Fez delivery.']);
+                throw ValidationException::withMessages(['deliveryState' => 'Choose the delivery state and enter the full delivery address.']);
             }
 
             // Fez refuses shorter names, which would only surface after the customer has paid.
             if (mb_strlen(trim($data['customerName'])) < 5) {
-                throw ValidationException::withMessages(['customerName' => 'Enter your first and last name for Fez delivery.']);
+                throw ValidationException::withMessages(['customerName' => 'Enter your first and last name for delivery.']);
             }
 
-            $deliveryAccount = $fez->accountFor($tenant->id);
+            $deliveryAccount = $this->deliveryAccount($tenant, $config, $fez);
             if (! $deliveryAccount) {
-                throw ValidationException::withMessages(['deliveryMethod' => 'Fez delivery is not available for this shop. Choose pickup instead.']);
+                throw ValidationException::withMessages(['deliveryMethod' => 'Doorstep delivery is not available for this shop. Choose pickup instead.']);
+            }
+            if ($fez->shared() && $data['method'] !== 'CARD') {
+                throw ValidationException::withMessages(['method' => 'Doorstep delivery is paid online. Choose Pay online, or choose pickup to pay by bank transfer.']);
+            }
+            $cartLines = $this->cart->lines($tenant->id);
+            if ($product = $booking->missingWeight($cartLines)) {
+                throw ValidationException::withMessages(['deliveryMethod' => $this->notDeliverable($product)]);
             }
 
             try {
-                $cartLines = $this->cart->lines($tenant->id);
                 $deliveryWeight = $booking->cartWeightKg($tenant->id, $cartLines, $deliveryAccount);
-                $quote = $fez->quote($deliveryAccount, $data['deliveryState'], $deliveryAccount->pickupState, $deliveryWeight);
+                $quote = $fez->quote($deliveryAccount, $data['deliveryState'], $booking->pickupSnapshot($deliveryAccount, $tenant)['state'], $deliveryWeight);
                 $deliveryFee = (float) $quote['totalCost'];
             } catch (\Throwable $e) {
                 Log::warning('Fez checkout quote failed', ['tenantId' => $tenant->id, 'error' => $e->getMessage()]);
-                throw ValidationException::withMessages(['deliveryMethod' => 'We could not get a Fez delivery price right now. Choose pickup or try again.']);
+                throw ValidationException::withMessages(['deliveryMethod' => 'We could not get a delivery price right now. Choose pickup or try again.']);
             }
         }
 
         $gateway = $payments->active();
         $order = $sales->sell($tenant->id, $lines, [
+            'branchId' => BranchAccess::multi($tenant->id) ? BranchAccess::online($tenant->id) : null,
             'channel' => 'ONLINE',
             'method' => $data['method'] === 'CARD' ? 'CARD' : 'TRANSFER',
             'customerName' => $data['customerName'],
             'customerEmail' => $data['customerEmail'],
             'customerPhone' => $data['customerPhone'],
+            'whatsAppUpdates' => $request->boolean('whatsAppUpdates') && app(MetaWhatsApp::class)->canSendOrderUpdates(),
             'customerAddress' => $data['customerAddress'] ?? null,
             'deliveryMethod' => $deliveryMethod,
             'deliveryState' => $deliveryMethod === 'FEZ' ? $data['deliveryState'] : null,
@@ -374,6 +412,7 @@ class StorefrontController extends Controller
         }
 
         OrderEmails::placed($order);
+        OrderWhatsApp::placed($order);
 
         return redirect()->route('store.order', ['slug' => $slug, 'ref' => $order->paymentRef]);
     }
@@ -391,7 +430,7 @@ class StorefrontController extends Controller
         ]);
     }
 
-    public function startPayment(string $slug, string $ref, PaymentManager $payments, OnlineReservations $reservations): RedirectResponse
+    public function startPayment(string $slug, string $ref, PaymentManager $payments, OnlineReservations $reservations, DeliveryStatement $statement): RedirectResponse
     {
         [$tenant, $config] = $this->store($slug);
         $order = Order::query()->where('tenantId', $tenant->id)->where('paymentRef', $ref)->where('status', 'PENDING')->firstOrFail();
@@ -404,7 +443,12 @@ class StorefrontController extends Controller
             }
 
             $attempt = $gateway->attemptReference($order->paymentRef);
-            $reservations->rememberAttempt($order, $gateway->name(), $attempt);
+            $split = DB::transaction(function () use ($order, $gateway, $attempt, $reservations, $statement): array {
+                $split = $statement->split($order);
+                $reservations->rememberAttempt($order, $gateway->name(), $attempt, Arr::only($split, ['deliveryFee', 'recovery']));
+
+                return $split;
+            });
             $link = $gateway->checkoutLink([
                 'reference' => $order->paymentRef,
                 'attemptReference' => $attempt,
@@ -416,7 +460,8 @@ class StorefrontController extends Controller
                 'title' => $config->storeName,
                 'description' => 'Order '.$order->paymentRef,
                 'subaccountId' => $config->{$column},
-                'platformFee' => (float) $order->serviceCharge,
+                'platformFee' => $split['platformFee'],
+                'shopPaysGatewayFee' => $split['shopPaysGatewayFee'],
             ]);
         } catch (\Throwable $e) {
             Log::warning($gateway->label().' checkout link failed', ['order' => $order->paymentRef, 'error' => $e->getMessage()]);
@@ -504,7 +549,23 @@ class StorefrontController extends Controller
     private function paysByTransfer(Order $order, ?Transaction $transaction, PaymentGateway $gateway, StorefrontConfig $config): bool
     {
         return filled($config->bankAccount) && OnlineReservations::awaitsTransfer($order, $transaction)
+            && ! Delivery::query()->where('orderId', $order->id)->where('billedTo', 'PLATFORM')->exists()
             && ($transaction->method === 'TRANSFER' || ! $this->takesCard($gateway, $config));
+    }
+
+    /** SalesDock can only collect the delivery fee through the payment company, so its account needs a shop that is paid out online. */
+    private function deliveryAccount(Tenant $tenant, StorefrontConfig $config, FezDelivery $fez): ?DeliveryAccount
+    {
+        if ($fez->shared() && ! $this->takesCard(app(PaymentManager::class)->active(), $config)) {
+            return null;
+        }
+
+        return $fez->accountFor($tenant->id);
+    }
+
+    private function notDeliverable(string $product): string
+    {
+        return $product.' cannot be delivered yet. Choose pickup, or contact the shop.';
     }
 
     private function takesCard(PaymentGateway $gateway, StorefrontConfig $config): bool
@@ -546,6 +607,7 @@ class StorefrontController extends Controller
             ->where('isActive', true)
             ->whereIn('availabilityMode', ['BOTH', 'ONLINE_ONLY'])
             ->firstOrFail();
+        $this->stock->forOnline(collect([$product]), $tenantId);
 
         return $product;
     }

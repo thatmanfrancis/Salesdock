@@ -45,6 +45,7 @@
         </ul>
     @endif
 
+    @unless ($oneBranch)
     <h2>Branch performance</h2>
     @if ($branches === [])
         <p class="muted">No sales in this range.</p>
@@ -58,6 +59,8 @@
             @endforeach
         </ul>
     @endif
+
+    @endunless
 
     <h2>Staff performance{{ $branchLabel ? ' · '.$branchLabel : '' }}</h2>
     <table>

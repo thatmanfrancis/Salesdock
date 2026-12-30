@@ -80,11 +80,13 @@ class OpenShop
     }
 
     /**
-     * A new form token stops a page left open in another tab from saving into the wrong shop.
+     * Nothing chosen in one shop carries over to the next. Pages left open in other tabs are stopped by
+     * BranchAccess::stamp, because browsers can post a form without its old token.
      */
     private static function reset(Request $request): void
     {
         $request->session()->forget(['pos_cart', 'pos_hold']);
+        BranchAccess::forget();
         $request->session()->regenerateToken();
     }
 

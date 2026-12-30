@@ -34,15 +34,24 @@ class Approval
             ]);
         }
 
+        $severalBranches = BranchAccess::multi($tenantId);
+        if ($severalBranches && ! $branchId) {
+            $branchId = BranchAccess::all($tenantId)->first()?->id;
+        }
+
         $approver = User::query()
             ->with('role')
             ->where('tenantId', $tenantId)
             ->where('pin', hash('sha256', $data['pin']))
             ->where('isActive', true)
             ->get()
-            ->first(function (User $user) use ($branchId) {
+            ->first(function (User $user) use ($branchId, $severalBranches) {
                 if (! self::canAuthorize($user)) {
                     return false;
+                }
+
+                if ($severalBranches) {
+                    return BranchAccess::owner($user) || BranchAccess::home($user) === $branchId;
                 }
 
                 $global = $user->isSuperAdmin || $user->role?->name === 'Owner' || in_array($user->role?->role, ['ADMIN', 'SUPER_ADMIN'], true);

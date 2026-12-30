@@ -176,6 +176,7 @@ class Nav
             ['/admin/support', 'Support', 'Businesses'],
             ['/admin/billing', 'Billing', 'Money'],
             ['/admin/revenue', 'Revenue', 'Money'],
+            ['/admin/deliveries', 'Deliveries', 'Money'],
             ['/admin/analytics', 'Analytics', 'Money'],
             ['/admin/tax-filings', 'Tax Filings', 'Money'],
             ['/admin/users', 'Users', 'People'],

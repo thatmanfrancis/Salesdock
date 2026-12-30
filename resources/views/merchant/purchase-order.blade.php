@@ -155,6 +155,9 @@
                             <div class="totals">
                                 <div class="grand"><span>Total</span><span>{{ $money($order->totalCost) }}</span></div>
                                 @if ($order->status === 'SENT')
+                                    @if ($branches === [] && $branchName)
+                                        <p class="muted">Goods go to {{ $branchName }}.</p>
+                                    @endif
                                     @if ($branches !== [])
                                         <div class="receive-branch">
                                             <x-ui.select name="branchId" label="Receive into branch" :value="$defaultBranch" :options="$branches" />

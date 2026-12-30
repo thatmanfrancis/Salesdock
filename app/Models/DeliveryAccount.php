@@ -7,6 +7,9 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class DeliveryAccount extends Model
 {
+    /** SalesDock's own account. It belongs to no shop. */
+    public const PLATFORM_ID = 'salesdock';
+
     protected $table = 'delivery_accounts';
 
     public static $snakeAttributes = false;
@@ -53,6 +56,11 @@ class DeliveryAccount extends Model
     public function deliveries(): HasMany
     {
         return $this->hasMany(Delivery::class, 'deliveryAccountId');
+    }
+
+    public static function platform(): ?self
+    {
+        return static::query()->whereKey(self::PLATFORM_ID)->whereNull('tenantId')->first();
     }
 
     public function connected(): bool

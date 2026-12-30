@@ -11,7 +11,7 @@
             <p role="alert" class="text-sm text-red-700">{{ $errors->first() }}</p>
         @endif
         @if ($pending?->verificationChannel === 'whatsapp')
-            <p class="text-sm text-gray-500">You can still enter the WhatsApp code already sent to the number ending in {{ substr($pending->phone, -4) }}, or request a fresh code by email below.</p>
+            <p class="text-sm text-gray-500">Enter the code we sent on WhatsApp to the number ending in {{ substr($pending->phone, -4) }}. If it does not arrive, get a new code by email below.</p>
         @else
             <p class="text-sm text-gray-500">Check your inbox and spam folder. Come back here to enter your code.</p>
         @endif
@@ -47,6 +47,14 @@
             @endif
             <x-auth.submit label="Email a new code" loading="Sending…" />
         </form>
+        @if ($whatsAppCodes && $pending?->phone)
+            <form method="post" action="{{ route('register.resend') }}" data-gate>
+                @csrf
+                <input type="hidden" name="email" value="{{ $pending->email }}">
+                <input type="hidden" name="channel" value="whatsapp">
+                <button type="submit" data-loading="Sending…" class="text-sm font-semibold text-green-600 underline">Send a new code on WhatsApp</button>
+            </form>
+        @endif
         <p class="text-sm"><a href="{{ route('login') }}" class="font-semibold text-green-600 underline">Back to login</a></p>
     </x-auth.shell>
 

@@ -14,6 +14,7 @@ use App\Models\Transaction;
 use App\Models\User;
 use App\Services\FezDelivery;
 use App\Services\OrderEditor;
+use App\Services\PromotionPricing;
 use App\Support\OrderTotals;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -87,8 +88,11 @@ class OrderController extends Controller
         $items = OrderItem::query()->where('orderId', $order->id)->orderBy('id')->get();
         $transactions = Transaction::query()->where('orderId', $order->id)->latest('createdAt')->get();
         $delivery = Delivery::query()->where('orderId', $order->id)->first();
-        $books = $delivery && in_array($order->status, ['PENDING', 'RESERVED'], true) && DeliveryAccount::query()
+        $books = $delivery?->paidBySalesDock() === false && in_array($order->status, ['PENDING', 'RESERVED'], true) && DeliveryAccount::query()
             ->whereKey($delivery->deliveryAccountId)->where('enabled', true)->where('autoBook', true)->exists();
+
+        $products = Product::query()->where('tenantId', $order->tenantId)->where('isActive', true)->orderBy('name')->get(['id', 'name', 'price']);
+        $prices = app(PromotionPricing::class)->prices($order->tenantId, $products);
 
         return view('platform.order', [
             'order' => $order,
@@ -96,8 +100,7 @@ class OrderController extends Controller
             'shop' => Tenant::query()->withTrashed()->find($order->tenantId),
             'items' => $items,
             'names' => Product::query()->whereIn('id', $items->pluck('productId'))->pluck('name', 'id'),
-            'products' => Product::query()->where('tenantId', $order->tenantId)->where('isActive', true)->orderBy('name')->get(['id', 'name', 'price'])
-                ->mapWithKeys(fn (Product $product): array => [$product->id => $product->name.' (₦'.number_format((float) $product->price, 2).')'])->all(),
+            'products' => $products->mapWithKeys(fn (Product $product): array => [$product->id => $product->name.' (₦'.number_format($prices[$product->id]['price'], 2).')'])->all(),
             'totals' => OrderTotals::lines($order),
             'includedVat' => OrderTotals::includedVat($order),
             'transactions' => $transactions,

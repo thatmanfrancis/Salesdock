@@ -26,6 +26,8 @@ use App\Models\TenantRegistration;
 use App\Models\User;
 use App\Models\WebhookEvent;
 use App\Services\CatalogueImport;
+use App\Services\FezDelivery;
+use App\Services\MetaWhatsApp;
 use App\Services\TenantEraser;
 use App\Services\ZohoCpaas;
 use App\Support\AuthMail;
@@ -34,11 +36,14 @@ use App\Support\CatalogueCsv;
 use App\Support\Password;
 use App\Support\PhoneNumber;
 use Closure;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -1638,6 +1643,7 @@ class PlatformController extends MerchantController
             'notifyEmails' => PlatformSetting::adminNotifyEmails(),
             'contact' => PlatformSetting::supportContact(),
             'payment' => PlatformSetting::paymentForm(),
+            'meta' => PlatformSetting::metaWhatsAppForm(),
             'cpaas' => PlatformSetting::zohoCpaasForm(),
             'zoho' => PlatformSetting::zohoWhatsAppForm(),
             'googleAnalyticsId' => PlatformSetting::googleAnalyticsId(),
@@ -1645,7 +1651,9 @@ class PlatformController extends MerchantController
             'paystackWebhook' => route('billing.webhook.paystack'),
             'delivery' => PlatformSetting::delivery(),
             'fezWebhook' => route('delivery.webhook'),
-            'deliveryAccounts' => DeliveryAccount::query()->count(),
+            'deliveryAccounts' => DeliveryAccount::query()->whereNotNull('tenantId')->whereNotNull('userId')->count(),
+            'fezAccount' => DeliveryAccount::platform(),
+            'sharedProblem' => app(FezDelivery::class)->sharedProblem(),
             'deliveryAttention' => Delivery::query()->whereIn('status', Delivery::ATTENTION_STATUSES)->count(),
         ]);
     }
@@ -1661,6 +1669,99 @@ class PlatformController extends MerchantController
         PlatformSetting::writeGoogleAnalytics($data['measurement_id'] ?? null);
 
         return back()->with('status', 'Analytics settings saved.');
+    }
+
+    public function updateMetaWhatsApp(Request $request): RedirectResponse
+    {
+        $template = ['nullable', 'string', 'max:512', 'regex:/^[a-z0-9_]+$/'];
+        $data = $request->validate([
+            'meta_enabled' => ['nullable', 'boolean'],
+            'meta_phone_number_id' => ['nullable', 'string', 'max:40', 'regex:/^\d+$/'],
+            'meta_access_token' => ['nullable', 'string', 'max:1000', 'regex:/^\S+$/'],
+            'meta_language' => ['nullable', 'string', 'max:15', 'regex:/^[a-z]{2,3}(_[A-Za-z]+)?$/'],
+            'meta_otp_template' => $template,
+            'meta_restock_template' => $template,
+            'meta_purchase_order_template' => $template,
+            'meta_order_placed_template' => $template,
+            'meta_order_paid_template' => $template,
+        ], [
+            'meta_phone_number_id.regex' => 'The phone number ID is the long number shown in Meta, not the phone number itself.',
+            'meta_access_token.regex' => 'The access token cannot contain spaces.',
+            'meta_language.regex' => 'Use a Meta language code such as en_US or en.',
+            'regex' => 'Template names use only small letters, numbers and underscores.',
+        ]);
+
+        $current = PlatformSetting::metaWhatsApp();
+        if ($request->boolean('meta_enabled')
+            && ((blank($data['meta_phone_number_id'] ?? null) && $current['phone_number_id'] === '')
+                || (blank($data['meta_access_token'] ?? null) && $current['access_token'] === ''))) {
+            return back()->withErrors(['meta_enabled' => 'Add the phone number ID and access token before turning WhatsApp on.'])
+                ->withInput($request->except('meta_access_token'));
+        }
+
+        PlatformSetting::writeMetaWhatsApp([
+            'enabled' => $request->boolean('meta_enabled'),
+            'phone_number_id' => $data['meta_phone_number_id'] ?? null,
+            'access_token' => $data['meta_access_token'] ?? null,
+            'language' => $data['meta_language'] ?? null,
+            'otp_template' => $data['meta_otp_template'] ?? null,
+            'restock_template' => $data['meta_restock_template'] ?? null,
+            'purchase_order_template' => $data['meta_purchase_order_template'] ?? null,
+            'order_placed_template' => $data['meta_order_placed_template'] ?? null,
+            'order_paid_template' => $data['meta_order_paid_template'] ?? null,
+        ]);
+
+        return back()->with('status', 'WhatsApp settings saved.');
+    }
+
+    public function revealMetaWhatsApp(Request $request): JsonResponse
+    {
+        return $this->revealKeys($request, 'Meta WhatsApp', fn (): array => Arr::only(PlatformSetting::metaWhatsApp(), ['phone_number_id', 'access_token']));
+    }
+
+    /**
+     * Returns saved credentials only after the signed-in admin re-enters their own password.
+     * Pair it with the ui.reveal-keys component and a throttled route.
+     *
+     * @param  Closure(): array<string, string>  $keys
+     */
+    private function revealKeys(Request $request, string $service, Closure $keys): JsonResponse
+    {
+        $data = $request->validate(['password' => ['required', 'string', 'max:72']]);
+        $admin = $request->user();
+        if (! Password::check($data['password'], $admin->passwordHash)) {
+            Log::warning('Wrong password entered to view saved keys.', ['service' => $service, 'userId' => $admin->id]);
+
+            return response()->json(['message' => 'That password is not correct.'], 422);
+        }
+        Log::notice('Saved keys viewed.', ['service' => $service, 'userId' => $admin->id]);
+
+        return response()->json($keys())->header('Cache-Control', 'no-store, private');
+    }
+
+    public function testMetaWhatsApp(Request $request, MetaWhatsApp $whatsapp): RedirectResponse
+    {
+        $data = $request->validate([
+            'meta_test_message' => ['required', Rule::in(['otp', 'restock', 'purchase_order', 'order_placed', 'order_paid'])],
+            'meta_test_phone' => ['required', 'string', 'max:40', $this->whatsAppNumberRule()],
+        ]);
+        $settings = PlatformSetting::metaWhatsApp();
+        $template = $settings[$data['meta_test_message'].'_template'];
+        if (! $whatsapp->enabled() || $template === '') {
+            return back()->withErrors(['meta_test_phone' => 'Turn WhatsApp on and save the name of that template before sending a test.'])->withInput();
+        }
+
+        $error = match ($data['meta_test_message']) {
+            'otp' => $whatsapp->deliver($data['meta_test_phone'], $template, ['123456'], '123456'),
+            'restock' => $whatsapp->deliver($data['meta_test_phone'], $template, ['Test shop', 'Test product', '2', '5', 'TEST', 'Test supplier']),
+            'purchase_order' => $whatsapp->deliver($data['meta_test_phone'], $template, ['Test supplier', 'Test shop', 'TEST', '5 × Test product', '₦5,000.00', '0803 000 0000']),
+            'order_placed', 'order_paid' => $whatsapp->deliver($data['meta_test_phone'], $template, ['Test shop', 'TEST', '₦5,000.00', url('/')]),
+        };
+        if ($error !== null) {
+            return back()->withErrors(['meta_test_phone' => $error])->withInput();
+        }
+
+        return back()->with('status', 'Meta accepted the test message. It should arrive on WhatsApp shortly.');
     }
 
     public function updateZohoCpaas(Request $request): RedirectResponse
@@ -1820,21 +1921,91 @@ class PlatformController extends MerchantController
         };
         $data = $request->validate([
             'enabled' => ['nullable', 'boolean'],
+            'shared' => ['nullable', 'boolean'],
+            'recovery_percent' => ['nullable', 'numeric', 'min:0', 'max:50'],
             'sandbox_base_url' => ['nullable', 'url', 'max:255', $fezAddress],
             'production_base_url' => ['nullable', 'url', 'max:255', $fezAddress],
             'portal_url' => ['nullable', 'url', 'max:500'],
             'support_url' => ['nullable', 'url', 'max:500'],
         ]);
 
+        $shared = $request->boolean('shared');
+        $turningOn = $shared && ! PlatformSetting::delivery()['shared'];
+        if ($turningOn && $problem = app(FezDelivery::class)->sharedProblem()) {
+            throw ValidationException::withMessages(['shared' => $problem]);
+        }
+
         PlatformSetting::writeDelivery([
             'enabled' => $request->boolean('enabled'),
+            'shared' => $shared,
+            'recovery_percent' => $data['recovery_percent'] ?? 0,
             'sandbox_base_url' => $data['sandbox_base_url'] ?? '',
             'production_base_url' => $data['production_base_url'] ?? '',
             'portal_url' => $data['portal_url'] ?? '',
             'support_url' => $data['support_url'] ?? '',
         ]);
 
-        return back()->with('status', 'Delivery settings saved. Merchants connect and fund their own Fez Business accounts; SalesDock does not collect delivery top-ups.');
+        return back()->with('status', $shared
+            ? 'Delivery settings saved. New deliveries are booked and paid for on the SalesDock Fez account.'
+            : 'Delivery settings saved. Shops book deliveries on their own Fez accounts.');
+    }
+
+    public function updateFezAccount(Request $request, FezDelivery $fez): RedirectResponse
+    {
+        $account = DeliveryAccount::platform() ?? new DeliveryAccount(['id' => DeliveryAccount::PLATFORM_ID]);
+        $needed = $account->exists ? 'nullable' : 'required';
+        $data = $request->validate([
+            'environment' => ['required', Rule::in(['sandbox', 'production'])],
+            'fezUserId' => [$needed, 'string', 'max:255'],
+            'fezPassword' => [$needed, 'string', 'max:255'],
+            'fezSecretKey' => ['nullable', 'string', 'max:255'],
+        ]);
+        $account->forceFill([
+            'provider' => 'FEZ', 'enabled' => true, 'environment' => $data['environment'],
+            'userId' => trim((string) ($data['fezUserId'] ?? '')) ?: $account->userId,
+            'password' => trim((string) ($data['fezPassword'] ?? '')) ?: $account->password,
+            'secretKey' => trim((string) ($data['fezSecretKey'] ?? '')) ?: $account->secretKey,
+            'status' => 'NOT_CONNECTED', 'authToken' => null, 'tokenExpiresAt' => null, 'lastError' => null,
+        ])->save();
+        Log::notice('SalesDock Fez account saved.', ['userId' => $request->user()->id, 'environment' => $data['environment']]);
+
+        return $this->connectFez($account, $fez);
+    }
+
+    public function testFezAccount(FezDelivery $fez): RedirectResponse
+    {
+        return $this->connectFez(DeliveryAccount::platform() ?? abort(404), $fez);
+    }
+
+    public function revealFezAccount(Request $request): JsonResponse
+    {
+        return $this->revealKeys($request, 'Fez', function (): array {
+            $account = DeliveryAccount::platform();
+
+            return ['user_id' => (string) $account?->userId, 'password' => (string) $account?->password, 'secret_key' => (string) $account?->secretKey];
+        });
+    }
+
+    public function registerFezWebhook(FezDelivery $fez): RedirectResponse
+    {
+        try {
+            $fez->registerWebhook(DeliveryAccount::platform() ?? abort(404), route('delivery.webhook.account', DeliveryAccount::PLATFORM_ID));
+        } catch (\RuntimeException $exception) {
+            return back()->withErrors(['fezUserId' => $exception->getMessage()]);
+        }
+
+        return back()->with('status', 'Fez will now send delivery updates to SalesDock.');
+    }
+
+    private function connectFez(DeliveryAccount $account, FezDelivery $fez): RedirectResponse
+    {
+        try {
+            $fez->authenticate($account, true);
+        } catch (\RuntimeException $exception) {
+            return back()->withErrors(['fezUserId' => $exception->getMessage()]);
+        }
+
+        return back()->with('status', 'The SalesDock Fez account is connected'.($account->orgName ? ' as '.$account->orgName : '').'.');
     }
 
     public function updateContact(Request $request)

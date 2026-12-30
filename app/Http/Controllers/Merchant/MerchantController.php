@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Merchant;
 
 use App\Http\Controllers\Controller;
+use App\Support\BranchAccess;
 
 abstract class MerchantController extends Controller
 {
@@ -12,6 +13,18 @@ abstract class MerchantController extends Controller
         abort_unless($id, 403);
 
         return $id;
+    }
+
+    /** The branch being viewed, or null for the whole shop. */
+    protected function branchId(): ?string
+    {
+        return BranchAccess::id($this->user());
+    }
+
+    /** Whether this person must stay in one branch of a shop that has several. */
+    protected function branchLimited(): bool
+    {
+        return BranchAccess::limited($this->user());
     }
 
     protected function screen(string $title, array $data = [])
